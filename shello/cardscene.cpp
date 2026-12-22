@@ -179,10 +179,17 @@ int CardScene::saves(int slot) const {
     return card.state == Cards::State::Ready ? card.directory.saveCount() : 0;
 }
 
-// As many as there could be saves, which is fewer on a small card.
+// One for each save, and one for each free block.
 int CardScene::places(int slot) const {
     const auto &card = m_cards.card(slot);
-    return card.state == Cards::State::Ready ? card.directory.capacity - 1 : COLUMNS * ROWS;
+    if (card.state != Cards::State::Ready) return COLUMNS * ROWS;
+    int places = card.directory.saveCount() + card.directory.freeBlocks();
+    // The blocks of a deleted save are free too.
+    for (int i = 0; i < card.directory.saveCount(); i++) {
+        const auto &save = card.directory.save(i);
+        if (save.deleted) places -= save.count;
+    }
+    return places > 0 ? places : 1;
 }
 
 void CardScene::browse(uint32_t pushed) {
