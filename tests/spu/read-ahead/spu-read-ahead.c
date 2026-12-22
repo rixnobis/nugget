@@ -386,3 +386,35 @@ CESTER_TEST(a_header_changed_under_the_voice, spu_read_ahead,
         cester_assert_int_eq(1, right);
     }
 )
+
+// Enabling IRQ9 counts for what is read after it, and shows one output sample later. So it comes again
+// for the same halfword up to two samples before the voice reads on.
+CESTER_TEST(an_interrupt_enabled_again, spu_read_ahead,
+    setup();
+    blocks(3);
+    for (int p = 1; p < 4; p++) {
+        for (int half = 0; half < 2; half++) {
+            // How long the voice stays on it, in ticks.
+            const int length = (int)TICKS * (half ? 4 : 28) * 0x1000 / c_pitches[p];
+            for (int late = 0; late < 2; late++) {
+                const int after = length - (int)TICKS * 2 + (late ? 32 : -48);
+                if (after < 24) continue;
+                quiet();
+                SPU_IRQA = ((SAMPLE + 32) >> 3) + half;
+                start(c_pitches[p]);
+                SPU_CTRL = 0xc040;
+                while (!(SPU_STATUS & 0x40));
+                const uint16_t seen = now();
+                SPU_CTRL = 0xc000;
+                until(seen, after);
+                SPU_CTRL = 0xc040;
+                until(now(), TICKS * 4);
+                const int again = (SPU_STATUS & 0x40) != 0;
+                SPU_CTRL = 0xc000;
+                ramsyscall_printf("OBS spu-read-ahead pitch %x half %d enabled again %d ticks later: %d\n", c_pitches[p],
+                                  half, after, again);
+                cester_assert_int_eq(late ? 0 : 1, again);
+            }
+        }
+    }
+)
