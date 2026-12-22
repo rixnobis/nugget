@@ -88,6 +88,7 @@ class CDChecker {
     psyqo::Coroutine<bool> isLidOpen();
     psyqo::Coroutine<Failure> examine();
     psyqo::Coroutine<Failure> examineFiles();
+    psyqo::Coroutine<> unlock(const char *region);
     void fail(Failure failure) {
         m_failure = failure;
         m_state = State::Error;

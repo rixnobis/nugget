@@ -125,6 +125,14 @@ psyqo::Coroutine<CDChecker::Failure> CDChecker::examine() {
     if (id.kind == Kind::AUDIO) co_return Failure::Audio;
 
     auto failure = co_await examineFiles();
+    if ((failure == Failure::Unreadable) && (id.kind == Kind::UNLICENSED)) {
+        // A burned disc, or one from another region.
+        for (auto region : {"of America", "(Europe)", "World wide"}) {
+            co_await unlock(region);
+            failure = co_await examineFiles();
+            if (failure != Failure::Unreadable) break;
+        }
+    }
     if (failure != Failure::Unreadable) co_return eastl::move(failure);
 
     // Something could not be read. What the drive said about the disc tells why.
@@ -136,6 +144,24 @@ psyqo::Coroutine<CDChecker::Failure> CDChecker::examine() {
     if ((id.kind == Kind::LICENSED) && (id.type == 0)) co_return Failure::Audio;
     if ((status & 0x02) == 0) co_return Failure::NoDisc;
     co_return Failure::Unreadable;
+}
+
+// Makes the drive read discs without a license. It has to be told whose drive it
+// is, in seven commands, and says that each of them is an error. It then stays that
+// way until it is reset or turned off: not for the Init command games send. Drives
+// of Japanese consoles do not know these commands.
+psyqo::Coroutine<> CDChecker::unlock(const char *region) {
+    static constexpr uint8_t FIRST = 0x50;
+    const char *const words[] = {"", "Licensed by", "Sony", "Computer", "Entertainment", region, ""};
+    for (unsigned i = 0; i < 7; i++) {
+        psyqo::Hardware::CDRom::CDRomCommandBuffer arguments;
+        while (words[i][arguments.size]) {
+            arguments.buffer[arguments.size] = words[i][arguments.size];
+            arguments.size++;
+        }
+        uint8_t status;
+        co_await m_cdrom.command(FIRST + i, arguments, &status);
+    }
 }
 
 psyqo::Coroutine<CDChecker::Failure> CDChecker::examineFiles() {
