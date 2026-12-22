@@ -30,6 +30,10 @@ SOFTWARE.
 // address register follows a loop start there, and an end block in front of it has the repeat
 // address read there. The last one ends a note that has no repeat. IRQ9 and ENDX show one output
 // sample later. New sample data counts from the first halfword read after it was written.
+//
+// The header is read again for every output sample, and changes to it count at once: a loop start
+// at any time until the next block is read, the end of a note from the last halfword on, and the
+// jump to the repeat address when the next block is read.
 
 #include <stdint.h>
 
@@ -304,5 +308,81 @@ CESTER_TEST(repeat_address, spu_read_ahead,
                               plays ? "new" : "old");
             cester_assert_int_eq(after < 48, plays);
         }
+    }
+)
+
+CESTER_BODY(
+// One halfword through the FIFO, with IRQ9 left on.
+static void poke(uint32_t address, uint16_t value) {
+    SPU_RAM_DTA = address >> 3;
+    *(volatile uint16_t *)0x1f801da8 = value;
+    SPU_CTRL = 0xc050;
+    for (int i = 0; i < 0x1000 && (SPU_STATUS & 0x400); i++);
+    until(now(), TICKS);
+    SPU_CTRL = 0xc040;
+}
+
+typedef struct {
+    uint16_t from;
+    uint16_t to;
+    int at;
+    // In output samples, -1 for never.
+    int loop;
+    int endx;
+    int silent;
+    int next;
+} Change;
+
+static const Change c_changes[12] = {
+    {0x0000, 0x0100, 1136, -1, 1151, 1150, -1},   {0x0000, 0x0100, 1180, -1, -1, 1180, -1},
+    {0x0000, 0x0100, 1228, -1, -1, -1, 1215},     {0x0100, 0x0000, 1136, -1, -1, -1, 1215},
+    {0x0100, 0x0000, 1180, -1, 1151, 1150, 1215}, {0x0100, 0x0000, 1228, -1, 1151, 1150, -1},
+    {0x0000, 0x0300, 1180, -1, -1, -1, -1},       {0x0300, 0x0000, 1180, -1, 1151, -1, 1215},
+    {0x0300, 0x0100, 1180, -1, 1151, 1180, -1},   {0x0000, 0x0400, 700, 767, -1, -1, 1215},
+    {0x0000, 0x0400, 1000, 1000, -1, -1, 1215},   {0x0000, 0x0400, 1228, -1, -1, -1, 1215},
+};
+
+static int isAt(int got, int expected) {
+    if (expected < 0) return got < 0;
+    return got >= expected - 3 && got <= expected + 3;
+}
+)
+
+// Block 2 at a pitch of 100h: its header is read from 767 on, the last halfword at 1151, block 3 at 1215.
+CESTER_TEST(a_header_changed_under_the_voice, spu_read_ahead,
+    setup();
+    for (int i = 0; i < 12; i++) {
+        const Change *change = &c_changes[i];
+        for (int k = 0; k < 64; k++) s_data[k] = 0;
+        s_data[16] = change->from;
+        s_data[24] = 0x0300;
+        spu_dma_write(SAMPLE, s_data, sizeof(s_data));
+        quiet();
+        SPU_IRQA = (SAMPLE + 48) >> 3;
+        uint16_t last = start(0x0100);
+        uint32_t total = 0;
+        int loop = -1;
+        int endx = -1;
+        int silent = -1;
+        int next = -1;
+        int written = 0;
+        SPU_CTRL = 0xc040;
+        while (total < TICKS * 1400) {
+            const int t = since(&last, &total) / TICKS;
+            if (!written && t >= change->at) {
+                poke(SAMPLE + 32, change->to);
+                written = 1;
+            }
+            if (loop < 0 && LSAX(1) == (SAMPLE + 32) >> 3) loop = t;
+            if (endx < 0 && (ENDX_LOW & 2)) endx = t;
+            if (silent < 0 && !ENVX(1)) silent = t;
+            if (next < 0 && (SPU_STATUS & 0x40)) next = t;
+        }
+        SPU_CTRL = 0xc000;
+        ramsyscall_printf("OBS spu-read-ahead header %x to %x at %d: loop address %d, ENDX %d, silent %d, next %d\n",
+                          change->from, change->to, change->at, loop, endx, silent, next);
+        const int right = isAt(loop, change->loop) && isAt(endx, change->endx) && isAt(silent, change->silent) &&
+                          isAt(next, change->next);
+        cester_assert_int_eq(1, right);
     }
 )
