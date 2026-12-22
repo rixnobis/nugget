@@ -75,6 +75,7 @@ class CardScene final : public psyqo::Scene {
     void rectangle(int x, int y, int w, int h, psyqo::Color color);
     void frameAround(int x, int y, int size, psyqo::Color color);
     int saves(int slot) const;
+    int places(int slot) const;
 
     Text &m_text;
     const CDChecker &m_checker;
