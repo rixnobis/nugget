@@ -70,6 +70,12 @@ class CDChecker {
     // Kicks off the probe coroutine; call once from createScene().
     void start();
 
+    // Lends the drive to somebody else, who has to wait until lent() says so.
+    void borrow() { m_borrowed = true; }
+    void giveBack() { m_borrowed = m_lent = false; }
+    bool lent() const { return m_lent; }
+    psyqo::CDRomDevice &device() { return m_cdrom; }
+
     State state() const { return m_state; }
     bool isError() const { return m_state == State::Error; }
     bool isSuccess() const { return m_state == State::Success; }
@@ -91,6 +97,8 @@ class CDChecker {
     psyqo::CDRomDevice m_cdrom;
     psyqo::ISO9660Parser m_isoParser = psyqo::ISO9660Parser(&m_cdrom);
     psyqo::Coroutine<> m_coroutine;
+    bool m_borrowed = false;
+    bool m_lent = false;
     State m_state = State::Checking;
     Failure m_failure = Failure::None;
     char m_bootPath[64] = {};
