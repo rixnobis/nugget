@@ -101,6 +101,7 @@ TESTS=(
     "pcdrv-probe-off;tooling/pcdrv-probe-off/pcdrv-probe-off;interpreter dynarec;$CESTER;-no-pcdrv"
     "psyqo;psyqo/lib/psyqo-tests;interpreter dynarec;^All tests passed!;"
     "cdda-waterfall-spectrum;psyqo/cdda-waterfall-spectrum/cdda-waterfall-spectrum;interpreter dynarec;^All tests passed!;"
+    "psyqo-cdrom-status;psyqo/cdrom-status/cdrom-status;interpreter dynarec;^All CD-ROM status checks passed;-exec dofile('tests/psyqo/cdrom-status/setup.lua')"
     "psyqo-dmachain;psyqo/dmachain/dmachain;interpreter dynarec;^All 3 arms passed;"
     "psyqo-480i-clear;psyqo/480i-clear/clear480i;interpreter;^All 480i clear checks passed;"
     "psyqo-480i-flip;psyqo/480i-flip/flip480i;interpreter dynarec;^All 480i flip checks passed;"

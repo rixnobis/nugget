@@ -204,6 +204,7 @@ const SKIPS = [
     'tooling/stack-bounds-heap-quiet/stack-bounds-heap-quiet|emulator heap vs stack-bounds check (pcsx-redux#2551), no hardware verdict',
     'tooling/get-random/get-random|emulator get-random command, reads the dev board SRAM and checks a refused ROM write, no hardware verdict',
     'tooling/report-scratchpad/report-scratchpad|emulator report command with the report in the scratchpad, no hardware verdict',
+    'psyqo/cdrom-status/cdrom-status|opens and closes the lid from the emulator (setup.lua)',
     'tooling/profiler/profiler|fixture for the emulator call-path profiler, checks nothing itself, no hardware verdict',
 ];
 for (const d of ['bank-probe', 'clut-y-fold', 'display-area-y', 'drawing-area-y', 'drawing-offset-y', 'fast-fill-h-quirk', 'fast-fill-y',
