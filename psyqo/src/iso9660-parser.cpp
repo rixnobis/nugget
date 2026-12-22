@@ -206,7 +206,9 @@ void psyqo::ISO9660Parser::parseDirEntry(const uint8_t* data, DirEntry* entry) {
     entry->size = (data[13] << 24) | (data[12] << 16) | (data[11] << 8) | data[10];
     entry->name.clear();
     auto len = data[32];
-    entry->name.append(reinterpret_cast<const char*>(data + 33), len);
+    // Longer names than 8.3 with a version are cut: the string has no room to grow.
+    const eastl_size_t capacity = entry->name.capacity();
+    entry->name.append(reinterpret_cast<const char*>(data + 33), len < capacity ? len : capacity);
     if ((data[25] & 2) == 0) {
         entry->type = DirEntry::FILE;
     } else {
