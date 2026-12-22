@@ -100,14 +100,16 @@ static void setup(void) {
 }
 
 // Restarts the sweep, and lets it write for 128 to 256 steps.
-static void sweep(void) {
-    SPU_REVERB_ADDR = BASE;
+static void sweepFrom(uint16_t base) {
+    SPU_REVERB_ADDR = base;
     SPU_CTRL = 0xc080;
     const int half = (SPU_STATUS >> 11) & 1;
     spu_wait_half(!half);
     spu_wait_half(half);
     SPU_CTRL = 0xc000;
 }
+
+static void sweep(void) { sweepFrom(BASE); }
 
 // How many cells of the window at `address` do not hold what `source` held. With
 // `stride` 2 the source moves along with the window, with 0 one value spreads
@@ -183,4 +185,20 @@ CESTER_TEST(an_offset_past_the_area_writes_below_it, spu_reverb_address,
     sweep();
     const int bad = mismatches("mLSAME=1000h", 0x02000, 0x01ffe, 0);
     cester_assert_int_eq(0, bad);
+)
+
+// Down to 0, no base turns the unit off.
+CESTER_TEST(low_bases_run_too, spu_reverb_address,
+    static const uint16_t bases[] = {0x0201, 0x0200, 0x0001, 0x0000};
+    for (unsigned i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
+        setup();
+        ((volatile uint16_t *)SPU_REVERB)[mLSAME] = 0x1000;
+        const uint32_t address = bases[i] * 8 + 0x8000;
+        SPU_REVERB_ADDR = 0xffff;
+        fill(address - 0x40);
+        fill(address);
+        sweepFrom(bases[i]);
+        const int bad = mismatches("low base", address, address - 2, 0);
+        cester_assert_int_eq(0, bad);
+    }
 )
