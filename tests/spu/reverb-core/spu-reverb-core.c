@@ -224,8 +224,8 @@ static int filter(const int16_t *newest) {
 }
 
 // `voices` voices on the same noise, with these volumes, left and right.
-static int input(const char *name, int voices, const uint16_t *volumes, uint16_t gain) {
-    static const struct Coefficients c = {0x7fff, {0, 0, 0, 0}, 0, 0, 0};
+static int input(const char *name, int voices, const uint16_t *volumes, uint16_t gain, int wall) {
+    const struct Coefficients c = {0x7fff, {0, 0, 0, 0}, wall, 0, 0};
     quiet();
     s_random = 0x2468ace1;
     for (int b = 0; b < BLOCKS; b++) {
@@ -255,7 +255,7 @@ static int input(const char *name, int voices, const uint16_t *volumes, uint16_t
     SPU_REVERB_EN_LOW = mask;
     SPU_KEY_ON_LOW = mask;
     lines(100);
-    run(&c, gain, gain, 16);
+    run(&c, gain, gain, wall ? 1 : 16);
     SPU_KEY_OFF_LOW = 0xffff;
     int worst = 0;
     int loud = 0;
@@ -267,7 +267,8 @@ static int input(const char *name, int voices, const uint16_t *volumes, uint16_t
             int wrong = 0;
             int at = start;
             for (int n = 4; n < STEPS && wrong < best; n++) {
-                const int value = finish(product(finish(filter(&s_input[at + 39])), (int16_t)gain));
+                const int value = finish(product(finish(filter(&s_input[at + 39])), (int16_t)gain) +
+                                         product(s_area[s_sameSource[side] + n], wall));
                 wrong += tape[n] != finish(product(value, 0x7fff));
                 at += 2;
                 if (at >= SAMPLES) at -= SAMPLES;
@@ -316,8 +317,9 @@ CESTER_TEST(voices_into_the_input, spu_reverb_core,
     static const uint16_t full[4] = {0x3fff, 0x3fff, 0x3fff, 0x3fff};
     static const uint16_t opposed[3] = {0x3fff, 0x3fff, 0x4000};
     static const uint16_t odd[4] = {0x2801, 0x1402, 0x7204, 0x0108};
-    cester_assert_int_eq(0, input("one", 1, full, 0x7fff));
-    cester_assert_int_eq(0, input("four", 4, full, 0x7fff));
-    cester_assert_int_eq(0, input("opposed", 3, opposed, 0x8000));
-    cester_assert_int_eq(0, input("odd volumes", 4, odd, 0x5a5b));
+    cester_assert_int_eq(0, input("one", 1, full, 0x7fff, 0));
+    cester_assert_int_eq(0, input("four", 4, full, 0x7fff, 0));
+    cester_assert_int_eq(0, input("opposed", 3, opposed, 0x8000, 0));
+    cester_assert_int_eq(0, input("odd volumes", 4, odd, 0x5a5b, 0));
+    cester_assert_int_eq(0, input("with a reflection", 1, full, 0x5a5b, 0x3457));
 )
