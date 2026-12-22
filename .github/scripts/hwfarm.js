@@ -106,6 +106,7 @@ const TESTS = [
     'spu-pitch-mod;spu/pitch-mod/spu-pitch-mod',
     'spu-read-ahead;spu/read-ahead/spu-read-ahead',
     'spu-register-width;spu/register-width/spu-register-width',
+    'spu-sweep-steps;spu/sweep-steps/spu-sweep-steps',
     'spu-reverb-address;spu/reverb-address/spu-reverb-address',
     'spu-reverb-core;spu/reverb-core/spu-reverb-core',
     'spu-reverb-send;spu/reverb-send/spu-reverb-send',
