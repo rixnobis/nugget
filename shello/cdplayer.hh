@@ -78,8 +78,11 @@ class CDPlayer {
     unsigned m_tracks = 0;
     int m_track = 1;
     int m_seconds = 0;
-    // A track can start a little early, still in the one before.
+    // Whether the drive got to where it was sent, and where that is.
+    bool m_settled = false;
     int m_patience = 0;
+    int m_startTrack = 0;
+    uint32_t m_startFrame = 0;
     uint8_t m_status = 0;
     // Where to start: the start of m_track, or this frame of the disc if not 0.
     uint32_t m_from = 0;

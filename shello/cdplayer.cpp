@@ -31,6 +31,8 @@ namespace shello {
 static constexpr int FRAMES_PER_SECOND = 75;
 // The first two seconds of a disc cannot be played.
 static constexpr int FIRST_FRAME = 2 * FRAMES_PER_SECOND;
+// How many times to ask where the drive is before believing it: 5 seconds.
+static constexpr int PATIENCE = 75;
 
 void CDPlayer::open(psyqo::CDRomDevice &device) {
     m_device = &device;
@@ -42,7 +44,6 @@ void CDPlayer::open(psyqo::CDRomDevice &device) {
     m_track = 1;
     m_seconds = 0;
     m_from = 0;
-    m_patience = 0;
     m_device->getTOCSize(&m_tracks, [this](bool success) {
         m_waiting = false;
         m_state = success && (m_tracks > 0) ? State::Stopped : State::Failed;
@@ -51,7 +52,10 @@ void CDPlayer::open(psyqo::CDRomDevice &device) {
 
 void CDPlayer::begin() {
     m_waiting = true;
-    m_moved = false;
+    m_moved = m_settled = false;
+    m_patience = PATIENCE;
+    m_startTrack = m_from == 0 ? m_track : 0;
+    m_startFrame = m_from;
     // Called when the music starts, and once more when it ends.
     auto callback = [this](bool success) {
         m_waiting = false;
@@ -86,7 +90,9 @@ void CDPlayer::update() {
         return;
     }
     if (m_state != State::Playing) return;
-    if (!m_wanted || m_moved) {
+    // Asked to pause while it is still on its way, the drive answers with an error,
+    // and plays on.
+    if (m_settled && (!m_wanted || m_moved)) {
         m_waiting = m_stopping = true;
         m_device->pauseCDDA();
         return;
@@ -100,13 +106,16 @@ void CDPlayer::update() {
 }
 
 void CDPlayer::located(const psyqo::CDRomDevice::PlaybackLocation &location) {
-    // It says 0 for a track right after a seek.
-    if (m_moved || (location.track == 0) || (location.track > m_tracks)) return;
-    if ((m_patience > 0) && (int(location.track) < m_track)) {
-        m_patience--;
-        return;
+    if (!m_settled) {
+        // It can take seconds to get there. Until then this is some place on the way,
+        // and right after that it can still be the end of the track before.
+        const int ahead = int(location.absolute.toLBA()) - int(m_startFrame);
+        const bool there = m_startTrack != 0 ? int(location.track) == m_startTrack
+                                             : (ahead > -FRAMES_PER_SECOND) && (ahead < 10 * FRAMES_PER_SECOND);
+        if (!there && (--m_patience > 0)) return;
+        m_settled = true;
     }
-    m_patience = 0;
+    if (m_moved || (location.track == 0) || (location.track > m_tracks)) return;
     m_track = location.track;
     // The time counts down in the pause before a track.
     m_seconds = location.index == 0 ? 0 : location.relative.m * 60 + location.relative.s;
@@ -128,7 +137,6 @@ void CDPlayer::go(int track) {
     m_seconds = 0;
     m_from = 0;
     m_moved = true;
-    m_patience = 30;
 }
 
 void CDPlayer::previous() { go((m_seconds > 2) || (m_track == 1) ? m_track : m_track - 1); }
