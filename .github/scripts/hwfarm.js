@@ -95,6 +95,7 @@ const TESTS = [
     'spu-endx;spu/endx/spu-endx',
     'spu-flag07;spu/flag07/spu-flag07',
     'spu-irqrefire;spu/irqrefire/spu-irqrefire',
+    'spu-keyon-decode;spu/keyon-decode/spu-keyon-decode',
     'spu-konlatch;spu/konlatch/spu-konlatch',
     'spu-offvoice;spu/offvoice/spu-offvoice',
     'spu-revirq;spu/revirq/spu-revirq',
