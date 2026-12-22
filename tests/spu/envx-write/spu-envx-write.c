@@ -26,9 +26,10 @@ SOFTWARE.
 
 // Writes to ENVX, and what paces the volume sweeps.
 //
-// The envelope goes on from a written level, in the phase it is in. A voice that has ended is
-// in its release, at 0, so a write brings it back and it fades again. A negative level is kept
-// and turns the sample over, until a release step ends it.
+// The envelope goes on from a written level, in the phase it is in. A voice released down to 0 is
+// still in its release, so a write brings it back and it fades again. One that was ended by an
+// end block without repeat, or by switching the SPU off, stays at 0. A negative level is kept and
+// turns the sample over, until a release step ends it.
 //
 // Envelopes and volume sweeps, main volume's included, step on one free-running counter: with
 // the same rate they step on the same samples, whenever each was started.
@@ -172,6 +173,29 @@ CESTER_TEST(an_ended_voice_comes_back, spu_envx_write,
     cester_assert_int_ge(start - later, 0x440);
     cester_assert_int_le(start - later, 0x490);
     cester_assert_int_eq(0, negative);
+)
+
+CESTER_TEST(a_killed_voice_does_not_come_back, spu_envx_write,
+    setup(0x1fcc);
+    SPU_CTRL = 0x4000;
+    lines(3);
+    SPU_CTRL = 0xc000;
+    lines(3);
+    writeEnvx(0x6000);
+    lines(3);
+    const int switchedOff = ENVX(1);
+    // The same sample with the end flag, and no repeat.
+    s_block[0] = s_block[8] = 0x0100;
+    spu_dma_write(SAMPLE + 0x100, s_block, sizeof(s_block));
+    SPU_VOICES[1].sampleStartAddr = (SAMPLE + 0x100) >> 3;
+    SPU_KEY_ON_LOW = 2;
+    lines(100);
+    writeEnvx(0x6000);
+    lines(3);
+    const int ended = ENVX(1);
+    ramsyscall_printf("OBS spu-envx-write killed: switched off %x, end block %x\n", switchedOff, ended);
+    cester_assert_int_eq(0, switchedOff);
+    cester_assert_int_eq(0, ended);
 )
 
 // The clock runs at an 8th of the CPU clock: a sample is 96, a step 6144.
