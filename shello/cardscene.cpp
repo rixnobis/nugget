@@ -157,6 +157,12 @@ int CardScene::saves(int slot) const {
     return card.state == Cards::State::Ready ? card.directory.saveCount() : 0;
 }
 
+// As many as there could be saves, which is fewer on a small card.
+int CardScene::places(int slot) const {
+    const auto &card = m_cards.card(slot);
+    return card.state == Cards::State::Ready ? card.directory.capacity - 1 : COLUMNS * ROWS;
+}
+
 void CardScene::browse(uint32_t pushed) {
     int column = m_cursor % COLUMNS;
     int row = m_cursor / COLUMNS;
@@ -167,11 +173,12 @@ void CardScene::browse(uint32_t pushed) {
     if (column < 0) {
         column = m_slot == 0 ? 0 : COLUMNS - 1;
         m_slot = 0;
-    } else if (column == COLUMNS) {
-        column = m_slot == 1 ? COLUMNS - 1 : 0;
+    } else if ((column == COLUMNS) || ((pushed & bit(Button::Right)) && (row * COLUMNS + column >= places(m_slot)))) {
+        column = m_slot == 1 ? column - 1 : 0;
         m_slot = 1;
     }
     m_cursor = row * COLUMNS + column;
+    if (m_cursor >= places(m_slot)) m_cursor = places(m_slot) - 1;
 
     if (pushed & bit(Button::Triangle)) m_leaving = true;
     if ((pushed & (bit(Button::Cross) | bit(Button::Circle))) && (m_cursor < saves(m_slot))) {
@@ -292,7 +299,8 @@ void CardScene::drawCard(int slot) {
     m_text.print(status, left + COLUMNS * PITCH - 6 - length * 16, 36, 2, c_dim);
 
     const int count = saves(slot);
-    for (int i = 0; i < COLUMNS * ROWS; i++) {
+    const int cells = places(slot);
+    for (int i = 0; i < cells; i++) {
         const int x = left + (i % COLUMNS) * PITCH;
         const int y = GRID_TOP + (i / COLUMNS) * PITCH;
         if ((i >= count) || (card.info[i].icons == 0)) {
