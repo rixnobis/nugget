@@ -30,6 +30,10 @@ SOFTWARE.
 // replaces the first. For the length of one such look after its own key-on, a voice does not see
 // key-ons or key-offs, so a key-off right after the key-on is lost.
 //
+// The start address is not taken at the write either: one written up to 1.5 samples after the look
+// still counts, so for this note a write within a sample of the key-on always does, and one 4
+// samples after it never. ENVX stays 0 until the attack starts, whatever is written to it.
+//
 // An exponential increase steps a quarter as often from 6000h on, with the shift larger by 2. At
 // shifts 30 and 31 that overflows: they step every 32 and 64 samples there, far faster than below.
 
@@ -50,6 +54,7 @@ SOFTWARE.
 #include "../spu-dma-write.h"
 
 #define SAMPLE 0x2000u
+#define ONE_SHOT 0x2020u
 #define ENVX(voice) (*(volatile uint16_t *)(0x1f801c0c + (voice) * 16))
 #define VOLX_LEFT(voice) (*(volatile uint16_t *)(0x1f801e00 + (voice) * 4))
 #define CLOCK (*(volatile uint16_t *)0x1f801120)
@@ -192,6 +197,54 @@ CESTER_TEST(a_key_off_right_after_the_key_on_is_lost, spu_key_timing,
     cester_assert_int_eq(RUNS, before);
     cester_assert_int_eq(0, later);
     cester_assert_int_eq(0, even);
+)
+
+CESTER_TEST(the_start_address_is_taken_after_the_key_on, spu_key_timing,
+    static const uint8_t delays[4] = {0, 1, 4, 5};
+    int loops[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 8; i++) s_block[i] = i ? 0 : 0x0100;
+    spu_dma_write(ONE_SHOT, s_block, sizeof(s_block));
+    for (int n = 0; n < RUNS; n++) {
+        const int i = n & 3;
+        quiet();
+        SPU_VOICES[1].sampleStartAddr = ONE_SHOT >> 3;
+        samples(8 + (n >> 2 & 1));
+        SPU_KEY_ON_LOW = 2;
+        samples(delays[i]);
+        SPU_VOICES[1].sampleStartAddr = SAMPLE >> 3;
+        samples(60);
+        loops[i] += ENVX(1) != 0;
+    }
+    ramsyscall_printf("OBS spu-key-timing start address after 0, 1, 4, 5 samples: %d, %d, %d, %d of %d\n", loops[0],
+                      loops[1], loops[2], loops[3], RUNS / 4);
+    cester_assert_int_eq(RUNS / 4, loops[0]);
+    cester_assert_int_eq(RUNS / 4, loops[1]);
+    cester_assert_int_eq(0, loops[2]);
+    cester_assert_int_eq(0, loops[3]);
+)
+
+CESTER_TEST(the_level_stays_zero_until_the_attack, spu_key_timing,
+    static const uint8_t delays[4] = {0, 1, 2, 8};
+    int taken[4] = {0, 0, 0, 0};
+    for (int n = 0; n < RUNS; n++) {
+        const int i = n & 3;
+        quiet();
+        SPU_KEY_ON_LOW = 2;
+        samples(delays[i]);
+        // One of two writes this far apart can be lost at any time, not both.
+        ENVX(1) = 0x4000;
+        const uint16_t start = CLOCK;
+        while ((uint16_t)(CLOCK - start) < 40);
+        ENVX(1) = 0x4000;
+        samples(12);
+        taken[i] += ENVX(1) >= 0x4000;
+    }
+    ramsyscall_printf("OBS spu-key-timing ENVX written after 0, 1, 2, 8 samples: %d, %d, %d, %d of %d\n", taken[0],
+                      taken[1], taken[2], taken[3], RUNS / 4);
+    cester_assert_int_eq(0, taken[0]);
+    cester_assert_int_eq(0, taken[1]);
+    cester_assert_int_eq(0, taken[2]);
+    cester_assert_int_eq(RUNS / 4, taken[3]);
 )
 
 CESTER_TEST(the_slowest_exponential_rises_overflow, spu_key_timing,
