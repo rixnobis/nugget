@@ -127,6 +127,10 @@ all:
 	$(MAKE) -C sio/rumble all
 	$(MAKE) -C bios/shell-480i-wait all
 	$(MAKE) -C spu/spu all
+	$(MAKE) -C spu/adpcm-decode all
+	$(MAKE) -C spu/keyon-decode all
+	$(MAKE) -C spu/pitch-mod all
+	$(MAKE) -C spu/reverb-address all
 	$(MAKE) -C spu/wide-writes all
 	$(MAKE) -C spu/endx all
 	$(MAKE) -C spu/flag07 all
@@ -300,6 +304,10 @@ clean:
 	$(MAKE) -C sio/rumble clean
 	$(MAKE) -C bios/shell-480i-wait clean
 	$(MAKE) -C spu/spu clean
+	$(MAKE) -C spu/adpcm-decode clean
+	$(MAKE) -C spu/keyon-decode clean
+	$(MAKE) -C spu/pitch-mod clean
+	$(MAKE) -C spu/reverb-address clean
 	$(MAKE) -C spu/wide-writes clean
 	$(MAKE) -C spu/endx clean
 	$(MAKE) -C spu/flag07 clean
