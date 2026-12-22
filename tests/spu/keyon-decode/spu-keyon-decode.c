@@ -105,6 +105,25 @@ static void uploadOld(void) {
     spu_dma_write(OLD_ADDR, s_oldData, sizeof(s_oldData));
 }
 
+// An old note of two blocks without a loop. The voice goes silent after them and
+// reads on from the repeat address, which gets three more blocks that loop.
+#define ONESHOT_BLOCKS 2
+#define REPEAT_BLOCKS 3
+static void uploadOneShot(void) {
+    for (int b = 0; b < OLD_BLOCKS; b++) {
+        uint8_t *block = &s_oldData[b * 16];
+        if (b >= ONESHOT_BLOCKS + REPEAT_BLOCKS) {
+            for (int i = 0; i < 16; i++) block[i] = block[i - REPEAT_BLOCKS * 16];
+            continue;
+        }
+        block[0] = b == 0 ? 0x04 : 0x14 + ((b % 3) << 4);
+        block[1] = b == ONESHOT_BLOCKS - 1 ? 1 : b == ONESHOT_BLOCKS + REPEAT_BLOCKS - 1 ? 3 : 0;
+        for (int i = 2; i < 16; i++) block[i] = nextRandom();
+    }
+    spu_adpcm_decode(s_oldData, OLD_BLOCKS, 0, 0, s_old);
+    spu_dma_write(OLD_ADDR, s_oldData, sizeof(s_oldData));
+}
+
 static void uploadNew(uint8_t header, int silent) {
     for (int b = 0; b < NEW_BLOCKS; b++) {
         uint8_t *block = &s_newData[b * 16];
@@ -130,6 +149,7 @@ static int play(uint16_t pitch, int delay) {
     SPU_KEY_OFF_LOW = 0xffff;
     for (volatile int i = 0; i < 100000; i++);
     setVoice(OLD_ADDR, 0x1000);
+    SPU_VOICES[1].sampleRepeatAddr = (OLD_ADDR + ONESHOT_BLOCKS * 16) >> 3;
     SPU_KEY_OFF_LOW = 0;
     int ran = spu_wait_half(1) && spu_wait_half(0);
     for (volatile int i = 0; i < delay; i++);
@@ -215,4 +235,33 @@ CESTER_TEST(history_is_the_end_of_a_12_sample_group, spu_keyon_decode,
     int seen = 0;
     for (int i = 0; i < 12; i++) seen += (phases >> i) & 1;
     cester_assert_int_ge(seen, 5);
+)
+
+// The same after a note that ended by itself. The voice is silent by then, so the
+// history tells where it was. The loop is 84 samples long, a multiple of 12, so all
+// the places in the stream that explain the capture have the same place in a group.
+CESTER_TEST(history_runs_on_from_the_repeat_address, spu_keyon_decode,
+    reset();
+    uploadOneShot();
+    uploadNew(0x4c, 1);
+    for (int rep = 0; rep < 12; rep++) {
+        const int ran = play(0x1000, rep * 37);
+        int found = -1;
+        int count = 0;
+        int grouped = 0;
+        for (int k = 1; k < OLD_BLOCKS * 28; k++) {
+            spu_adpcm_decode(s_newData, 1, s_old[k], s_old[k - 1], s_new);
+            if (mismatches(1) != 0) continue;
+            found = k;
+            count++;
+            grouped += k % 12 == 11;
+        }
+        ramsyscall_printf("OBS spu-keyon-decode one-shot silent=%d onset=%d end=%d matches=%d grouped=%d\n", s_silent,
+                          s_onset, found, count, grouped);
+        cester_assert_int_ne(0, ran);
+        cester_assert_int_ne(0, count);
+        cester_assert_int_eq(count, grouped);
+        // Well past the end of the note.
+        cester_assert_int_ge(found, 300);
+    }
 )
