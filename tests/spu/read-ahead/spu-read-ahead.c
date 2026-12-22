@@ -418,3 +418,40 @@ CESTER_TEST(an_interrupt_enabled_again, spu_read_ahead,
         }
     }
 )
+
+// A key-on reads the header of the first block on its own, for the first time four output samples
+// before the first step of the envelope. The interrupt shows one after that. The key-on goes to
+// different places in the two samples between two looks at the key registers.
+CESTER_TEST(interrupt_at_the_first_block, spu_read_ahead,
+    setup();
+    blocks(3);
+    for (int n = 0; n < 8; n++) {
+        quiet();
+        SPU_VOICES[1].sampleRate = n & 1 ? 0x1000 : 0x0100;
+        SPU_VOICES[1].sampleStartAddr = SAMPLE >> 3;
+        // The voice may still be in that block.
+        SPU_IRQA = 0x7fff8 >> 3;
+        SPU_VOICES[1].adsrLo = 0x00ff;
+        SPU_VOICES[1].adsrHi = 0x1fdf;
+        samples(3);
+        while (!(SPU_STATUS & 0x0800));
+        while (SPU_STATUS & 0x0800);
+        until(now(), TICKS * 8 + 24 * n);
+        const uint16_t origin = now();
+        SPU_KEY_ON_LOW = 2;
+        SPU_IRQA = SAMPLE >> 3;
+        SPU_CTRL = 0xc040;
+        int early = (SPU_STATUS & 0x40) != 0;
+        int hit = -1;
+        int step = -1;
+        while (step < 0) {
+            const int t = (uint16_t)(now() - origin);
+            if (hit < 0 && (SPU_STATUS & 0x40)) hit = t;
+            if (ENVX(1)) step = t;
+        }
+        SPU_CTRL = 0xc000;
+        ramsyscall_printf("OBS spu-read-ahead key-on %d: IRQ9 after %d, first step after %d\n", 24 * n, hit, step);
+        const int right = !early && near(step - hit, 3 * TICKS);
+        cester_assert_int_eq(1, right);
+    }
+)
