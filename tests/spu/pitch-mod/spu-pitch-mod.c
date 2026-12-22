@@ -34,7 +34,7 @@ SOFTWARE.
 // readout. A step that is wrong by one adds up, and moves the interpolation index
 // within a few samples.
 //
-// Passes on SCPH-1000, SCPH-1001 and SCPH-5501.
+// Passes on SCPH-1000, SCPH-1001, SCPH-5501 and SCPH-9002.
 
 #include <stdint.h>
 
@@ -169,6 +169,12 @@ CESTER_TEST(single_bit_pitches, spu_pitch_mod,
     cester_assert_int_eq(0, play(0x0800));
     cester_assert_int_eq(0, play(0x1000));
     cester_assert_int_eq(0, play(0x2000));
+)
+
+// Pitch 0 holds one sample, and pitch 1 takes a step of 0 whenever the modulator is negative.
+CESTER_TEST(a_step_of_0_stops_the_readout, spu_pitch_mod,
+    cester_assert_int_eq(0, play(0x0000));
+    cester_assert_int_eq(0, play(0x0001));
 )
 
 CESTER_TEST(modulator_bit_0_is_ignored, spu_pitch_mod,
