@@ -110,6 +110,7 @@ const TESTS = [
     'spu-reverb-core;spu/reverb-core/spu-reverb-core',
     'spu-reverb-send;spu/reverb-send/spu-reverb-send',
     'spu-silent-pitch;spu/silent-pitch/spu-silent-pitch',
+    'spu-transfer;spu/transfer/spu-transfer',
     'spu-revirq;spu/revirq/spu-revirq',
     'spu-volsweep;spu/volsweep/spu-volsweep',
     'shell-480i-wait;bios/shell-480i-wait/shell-480i-wait',

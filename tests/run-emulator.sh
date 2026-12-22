@@ -114,6 +114,7 @@ TESTS=(
     "spu-envx-write;spu/envx-write/spu-envx-write;interpreter dynarec;$CESTER;"
     "spu-key-timing;spu/key-timing/spu-key-timing;interpreter dynarec;$CESTER;"
     "spu-read-ahead;spu/read-ahead/spu-read-ahead;interpreter dynarec;$CESTER;"
+    "spu-transfer;spu/transfer/spu-transfer;interpreter dynarec;$CESTER;"
     "spu-register-width;spu/register-width/spu-register-width;interpreter dynarec;$CESTER;"
     "spu-volsweep;spu/volsweep/spu-volsweep;interpreter;^SPUVOLSWEEP: PASS \(0 failures\);"
     "spu-irqrefire;spu/irqrefire/spu-irqrefire;interpreter;^SPUIRQREFIRE: PASS \(0 failures\);"
