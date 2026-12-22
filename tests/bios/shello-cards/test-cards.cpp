@@ -272,6 +272,26 @@ TEST_CASE("entries that make no sense", "[cards]") {
     }
 }
 
+TEST_CASE("two deleted saves that lead to the same block", "[cards]") {
+    Card card;
+    bool done;
+    int writes;
+    static CardDirectory directory;
+    insert(&card, 'A', 2, -1, &done, &writes);
+    insert(&card, 'B', 2, -1, &done, &writes);
+    change(&card, 'A', false, -1, &done, &writes);
+    change(&card, 'B', false, -1, &done, &writes);
+    card.load(&directory);
+    CHECK(directory.saveCount() == 2);
+    // B's data starts in block 3, and now goes on in A's second block.
+    CHECK(card.frames[2].bytes[8] == 3);
+    card.frames[2].bytes[8] = 1;
+    card.frames[2].bytes[127] ^= 3 ^ 1;
+    card.load(&directory);
+    CHECK(directory.saveCount() == 0);
+    CHECK(directory.freeBlocks() == 15);
+}
+
 TEST_CASE("a card of 8 blocks", "[cards]") {
     static CardDirectory directory;
     for (auto &frame : directory.frames) CardDirectory::freeFrame(&frame);
