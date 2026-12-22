@@ -53,13 +53,6 @@ SOFTWARE.
 #define EXIT_FAILURE 1
 #include "exotic/cester.h"
 
-// PCSX-Redux wraps inside the work area, and ignores an mBASE write that changes nothing.
-#if PCSX_TESTS
-#define CESTER_MAYBE_TEST CESTER_SKIP_TEST
-#else
-#define CESTER_MAYBE_TEST CESTER_TEST
-#endif
-
 #include "../spu-dma-write.h"
 #include "../spu-voice-model.h"
 
@@ -144,7 +137,7 @@ CESTER_TEST(offsets_inside_the_area, spu_reverb_address,
     cester_assert_int_eq(0, bad);
 )
 
-CESTER_MAYBE_TEST(writing_the_same_base_restarts_the_sweep, spu_reverb_address,
+CESTER_TEST(writing_the_same_base_restarts_the_sweep, spu_reverb_address,
     setup();
     for (int i = 0; i < 4; i++) {
         SPU_REVERB_ADDR = BASE;
@@ -157,7 +150,7 @@ CESTER_MAYBE_TEST(writing_the_same_base_restarts_the_sweep, spu_reverb_address,
     }
 )
 
-CESTER_MAYBE_TEST(minus_two_reads_below_the_area, spu_reverb_address,
+CESTER_TEST(minus_two_reads_below_the_area, spu_reverb_address,
     setup();
     ((volatile uint16_t *)SPU_REVERB)[mLDIFF] = 0;
     SPU_REVERB_ADDR = 0xffff;
@@ -169,7 +162,7 @@ CESTER_MAYBE_TEST(minus_two_reads_below_the_area, spu_reverb_address,
     cester_assert_int_eq(0, bad);
 )
 
-CESTER_MAYBE_TEST(a_negative_apf_offset_reads_below_the_area, spu_reverb_address,
+CESTER_TEST(a_negative_apf_offset_reads_below_the_area, spu_reverb_address,
     setup();
     ((volatile uint16_t *)SPU_REVERB)[mLAPF1] = 0;
     ((volatile uint16_t *)SPU_REVERB)[dAPF1] = 0x40;
@@ -181,7 +174,7 @@ CESTER_MAYBE_TEST(a_negative_apf_offset_reads_below_the_area, spu_reverb_address
     cester_assert_int_eq(0, bad);
 )
 
-CESTER_MAYBE_TEST(an_offset_past_the_area_writes_below_it, spu_reverb_address,
+CESTER_TEST(an_offset_past_the_area_writes_below_it, spu_reverb_address,
     setup();
     ((volatile uint16_t *)SPU_REVERB)[mLSAME] = 0x1000;
     SPU_REVERB_ADDR = 0xffff;

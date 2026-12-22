@@ -48,13 +48,6 @@ SOFTWARE.
 #define EXIT_FAILURE 1
 #include "exotic/cester.h"
 
-// PCSX-Redux starts the readout with the envelope and clears the history.
-#if PCSX_TESTS
-#define CESTER_MAYBE_TEST CESTER_SKIP_TEST
-#else
-#define CESTER_MAYBE_TEST CESTER_TEST
-#endif
-
 #include "../spu-dma-write.h"
 #include "../spu-voice-model.h"
 
@@ -184,7 +177,7 @@ static int lastPlayed(void) {
 }
 )
 
-CESTER_MAYBE_TEST(readout_leads_the_envelope_by_two_samples, spu_keyon_decode,
+CESTER_TEST(readout_leads_the_envelope_by_two_samples, spu_keyon_decode,
     reset();
     uploadOld();
     uploadNew(0x02, 0);
@@ -199,7 +192,7 @@ CESTER_MAYBE_TEST(readout_leads_the_envelope_by_two_samples, spu_keyon_decode,
     }
 )
 
-CESTER_MAYBE_TEST(history_is_the_end_of_a_12_sample_group, spu_keyon_decode,
+CESTER_TEST(history_is_the_end_of_a_12_sample_group, spu_keyon_decode,
     reset();
     uploadOld();
     uploadNew(0x4c, 1);
