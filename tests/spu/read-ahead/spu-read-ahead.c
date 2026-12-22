@@ -1,0 +1,308 @@
+/*
+
+MIT License
+
+Copyright (c) 2026 PCSX-Redux authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// When a voice reads its sample. It reads one halfword, 4 samples, at a time: at the start of an
+// output sample, if 4 or fewer of the samples it holds have not been used yet. Every effect of a
+// block comes with one of these reads. The header counts with the first of the seven: the repeat
+// address register follows a loop start there, and an end block in front of it has the repeat
+// address read there. The last one ends a note that has no repeat. IRQ9 and ENDX show one output
+// sample later. New sample data counts from the first halfword read after it was written.
+
+#include <stdint.h>
+
+#include "common/hardware/counters.h"
+#include "common/hardware/dma.h"
+#include "common/hardware/hwregs.h"
+#include "common/hardware/spu.h"
+#include "common/syscalls/syscalls.h"
+
+#undef unix
+#define CESTER_NO_SIGNAL
+#define CESTER_NO_TIME
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+#include "exotic/cester.h"
+
+#include "../spu-dma-write.h"
+
+#define SAMPLE 0x20000u
+#define PARKED 0x30000u
+#define LSAX(v) (*(volatile uint16_t *)(0x1f801c0e + (v) * 16))
+#define ENVX(v) (*(volatile uint16_t *)(0x1f801c0c + (v) * 16))
+#define ENDX_LOW (*(volatile uint16_t *)0x1f801d9c)
+#define SPU_IRQA (*(volatile uint16_t *)0x1f801da4)
+// Root counter 2 at an eighth of the system clock.
+#define TICKS 96u
+// How far a time may be off, in ticks. The consoles are within -14 and +5.
+#define TOLERANCE 32
+
+// clang-format off
+
+CESTER_BODY(
+static uint16_t s_data[64] __attribute__((aligned(4)));
+static int16_t s_ring[1024] __attribute__((aligned(4)));
+static const uint16_t c_pitches[4] = {0x0100, 0x0400, 0x1000, 0x2000};
+
+static uint16_t now(void) { return (uint16_t)COUNTERS[2].value; }
+static void until(uint16_t origin, unsigned ticks) { while ((uint16_t)(now() - origin) < ticks); }
+static void samples(unsigned count) {
+    while (count) {
+        const unsigned some = count > 500 ? 500 : count;
+        until(now(), TICKS * some);
+        count -= some;
+    }
+}
+
+static void setup(void) {
+    COUNTERS[2].mode = 0x0200;
+    DPCR |= 0x000b0000;
+    SPU_CTRL = 0xc000;
+    SPU_VOL_MAIN_LEFT = 0;
+    SPU_VOL_MAIN_RIGHT = 0;
+    SPU_PITCH_MOD_LOW = 0;
+    SPU_PITCH_MOD_HIGH = 0;
+    SPU_NOISE_EN_LOW = 0;
+    SPU_NOISE_EN_HIGH = 0;
+    SPU_RAM_DTC = 4;
+    for (int i = 0; i < 32; i++) ((volatile uint16_t *)SPU_REVERB)[i] = 0;
+    SPU_REVERB_ADDR = 0xffff;
+    // Silent voices raise IRQ9 as well: all of them wait in another sample, looping.
+    for (int i = 0; i < 64; i++) s_data[i] = (i & 7) ? 0 : 0x0700;
+    spu_dma_write(PARKED, s_data, sizeof(s_data));
+    for (int i = 0; i < 24; i++) {
+        SPU_VOICES[i].adsrLo = 0;
+        SPU_VOICES[i].adsrHi = 0;
+        SPU_VOICES[i].sampleRate = 0;
+        SPU_VOICES[i].sampleStartAddr = PARKED >> 3;
+    }
+    SPU_KEY_ON_LOW = 0xffff;
+    SPU_KEY_ON_HIGH = 0xff;
+    samples(30);
+    SPU_KEY_OFF_LOW = 0xffff;
+    SPU_KEY_OFF_HIGH = 0xffff;
+    samples(200);
+}
+
+// Four blocks: plain, loop start, plain, and an end block with these flags.
+static void blocks(unsigned end) {
+    for (int i = 0; i < 64; i++) s_data[i] = (i & 7) ? 0x1111 : 0;
+    s_data[8] = 0x0400;
+    s_data[24] = end << 8;
+    spu_dma_write(SAMPLE, s_data, sizeof(s_data));
+}
+
+static void quiet(void) {
+    SPU_CTRL = 0xc000;
+    SPU_VOICES[1].adsrHi = 0;
+    SPU_KEY_OFF_LOW = 2;
+    samples(30);
+}
+
+// Keys voice 1 on and gives the time of its first envelope step.
+static uint16_t start(unsigned pitch) {
+    SPU_VOICES[1].volumeLeft = 0;
+    SPU_VOICES[1].volumeRight = 0;
+    SPU_VOICES[1].sampleRate = pitch;
+    SPU_VOICES[1].sampleStartAddr = SAMPLE >> 3;
+    SPU_VOICES[1].adsrLo = 0x00ff;
+    SPU_VOICES[1].adsrHi = 0x1fdf;
+    LSAX(1) = PARKED >> 3;
+    samples(3);
+    SPU_KEY_ON_LOW = 2;
+    while (!ENVX(1));
+    return now();
+}
+
+static unsigned since(uint16_t *last, uint32_t *total) {
+    const uint16_t t = now();
+    *total += (uint16_t)(t - *last);
+    *last = t;
+    return *total;
+}
+
+// The read of a halfword of the note, in ticks from the first envelope step. IRQ9 and ENDX: late is 1.
+static int readOf(unsigned halfword, unsigned pitch, int late) {
+    const unsigned position = (4 * halfword - 8) * 0x1000;
+    return ((int)((position + pitch - 1) / pitch) - 1 + late) * (int)TICKS;
+}
+
+static int near(int got, int expected) {
+    return got >= expected - TOLERANCE && got <= expected + TOLERANCE;
+}
+
+static void capture(void) {
+    const uint16_t address = 0x800 >> 3;
+    SPU_RAM_DTA = address;
+    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != address; i++);
+    SPU_CTRL = (SPU_CTRL & ~0x30) | 0x30;
+    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
+    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
+    DMA_CTRL[DMA_SPU].MADR = (uint32_t)s_ring & 0x1fffffff;
+    DMA_CTRL[DMA_SPU].BCR = ((1024 >> 6) << 16) | 0x10;
+    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
+    for (int i = 0; i < 0x1000000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
+    samples(20);
+    SPU_CTRL = SPU_CTRL & ~0x30;
+    samples(12);
+}
+
+static uint16_t play(uint16_t t, unsigned count, unsigned each) {
+    for (; count; count--) {
+        until(t, each);
+        t += each;
+    }
+    return t;
+}
+
+// Block 2 goes from loud to loud and negative, this many of its note's samples after the first
+// envelope step. Gives how much of the block is heard with the old and with the new data.
+static void replace(unsigned after, int *old, int *fresh) {
+    for (int i = 0; i < 64; i++) s_data[i] = 0;
+    spu_dma_write(SAMPLE, s_data, sizeof(s_data));
+    for (int i = 1; i < 8; i++) s_data[i] = 0x7777;
+    spu_dma_write(SAMPLE + 32, s_data, 64);
+    for (int i = 1; i < 8; i++) s_data[i] = 0x9999;
+    quiet();
+    samples(600);
+    const uint16_t t = play(start(0x0100), after, TICKS * 16);
+    spu_dma_write(SAMPLE + 32, s_data, 64);
+    play(t, 86 - after, TICKS * 16);
+    capture();
+    *old = 0;
+    *fresh = 0;
+    for (int i = 0; i < 512; i++) {
+        if (s_ring[i] > 0x1000) ++*old;
+        if (s_ring[i] < -0x1000) ++*fresh;
+    }
+    ramsyscall_printf("OBS spu-read-ahead data written at %d: %d old, %d new\n", after, *old, *fresh);
+}
+)
+
+CESTER_TEST(loop_start_and_end, spu_read_ahead,
+    setup();
+    for (unsigned end = 3; end != (unsigned)-1; end -= 2) {
+        blocks(end);
+        for (int p = 0; p < 4; p++) {
+            const unsigned pitch = c_pitches[p];
+            quiet();
+            uint16_t last = start(pitch);
+            uint32_t total = 0;
+            int loop = -1;
+            int endx = -1;
+            int envx = -1;
+            while (total < TICKS * 2400) {
+                const int t = since(&last, &total);
+                if (loop < 0 && LSAX(1) == (SAMPLE + 16) >> 3) loop = t;
+                if (endx < 0 && (ENDX_LOW & 2)) endx = t;
+                if (envx < 0 && !ENVX(1)) envx = t;
+                if (endx >= 0 && (end == 3 || envx >= 0)) break;
+            }
+            ramsyscall_printf("OBS spu-read-ahead end %d pitch %x: loop address %d, ENDX %d, silent %d\n", end, pitch,
+                              loop, endx, envx);
+            const int loopRight = near(loop, readOf(7, pitch, 0));
+            const int endxRight = near(endx, readOf(27, pitch, 1));
+            const int envxRight = end == 3 ? envx < 0 : near(envx, readOf(27, pitch, 0));
+            cester_assert_int_eq(1, loopRight);
+            cester_assert_int_eq(1, endxRight);
+            cester_assert_int_eq(1, envxRight);
+        }
+    }
+)
+
+CESTER_TEST(interrupts, spu_read_ahead,
+    setup();
+    blocks(3);
+    for (int p = 0; p < 4; p++) {
+        const unsigned pitch = c_pitches[p];
+        // Every 8 bytes from block 1 on.
+        for (unsigned unit = 2; unit < 8; unit++) {
+            quiet();
+            SPU_IRQA = 0x7fff8 >> 3;
+            uint16_t last = start(pitch);
+            uint32_t total = 0;
+            int hit = -1;
+            SPU_IRQA = (SAMPLE >> 3) + unit;
+            SPU_CTRL = 0xc040;
+            while (total < TICKS * 2400) {
+                const int t = since(&last, &total);
+                if (!(SPU_STATUS & 0x40)) continue;
+                hit = t;
+                break;
+            }
+            SPU_CTRL = 0xc000;
+            const unsigned halfword = (unit >> 1) * 7 + (unit & 1) * 3;
+            ramsyscall_printf("OBS spu-read-ahead pitch %x unit %d: IRQ9 at %d\n", pitch, unit, hit);
+            const int right = near(hit, readOf(halfword, pitch, 1));
+            cester_assert_int_eq(1, right);
+        }
+    }
+)
+
+CESTER_TEST(new_data, spu_read_ahead,
+    int old;
+    int fresh;
+    setup();
+    // The first halfword of block 2 is read 48 samples in, the last one 72.
+    replace(46, &old, &fresh);
+    cester_assert_int_eq(0, old);
+    cester_assert_int_ge(fresh, 430);
+    replace(49, &old, &fresh);
+    cester_assert_int_ge(old, 1);
+    cester_assert_int_ge(fresh, 380);
+    cester_assert_int_le(fresh, 402);
+    replace(61, &old, &fresh);
+    cester_assert_int_ge(old, 200);
+    cester_assert_int_ge(fresh, 188);
+    cester_assert_int_le(fresh, 210);
+    replace(74, &old, &fresh);
+    cester_assert_int_ge(old, 430);
+    cester_assert_int_eq(0, fresh);
+)
+
+// Block 1 ends and repeats. The repeat address changes from a sample that ends to one that loops.
+CESTER_TEST(repeat_address, spu_read_ahead,
+    setup();
+    for (int i = 0; i < 64; i++) s_data[i] = 0;
+    s_data[8] = 0x0300;
+    s_data[32] = 0x0100;
+    spu_dma_write(SAMPLE, s_data, sizeof(s_data));
+    for (int p = 0; p < 2; p++) {
+        const unsigned each = TICKS * 0x1000 / c_pitches[p];
+        // Block 2 would be read 48 samples in.
+        for (unsigned after = 46; after < 51; after += 3) {
+            quiet();
+            uint16_t t = start(c_pitches[p]);
+            LSAX(1) = (SAMPLE + 64) >> 3;
+            t = play(t, after, each);
+            LSAX(1) = PARKED >> 3;
+            play(t, 90 - after, each);
+            const int plays = ENVX(1) != 0;
+            ramsyscall_printf("OBS spu-read-ahead pitch %x repeat address at %d: %s\n", c_pitches[p], after,
+                              plays ? "new" : "old");
+            cester_assert_int_eq(after < 48, plays);
+        }
+    }
+)
