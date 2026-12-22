@@ -42,6 +42,7 @@ void CDPlayer::open(psyqo::CDRomDevice &device) {
     m_track = 1;
     m_seconds = 0;
     m_from = 0;
+    m_patience = 0;
     m_device->getTOCSize(&m_tracks, [this](bool success) {
         m_waiting = false;
         m_state = success && (m_tracks > 0) ? State::Stopped : State::Failed;
@@ -54,18 +55,18 @@ void CDPlayer::begin() {
     // Called when the music starts, and once more when it ends.
     auto callback = [this](bool success) {
         m_waiting = false;
-        if (!success) {
-            m_state = State::Failed;
-        } else if (m_state != State::Playing) {
+        if (success && (m_state != State::Playing)) {
             m_state = State::Playing;
-        } else {
-            m_state = State::Stopped;
-            if (!m_stopping) {
-                m_wanted = false;
-                go(1);
-            }
-            m_stopping = false;
+            return;
         }
+        // The end of the disc, or an error. That is what a jump past the end gives,
+        // and also the lid, which checkLid() finds out about.
+        m_state = State::Stopped;
+        if (!success || !m_stopping) {
+            m_wanted = false;
+            go(1);
+        }
+        m_stopping = false;
     };
     if (m_from != 0) {
         m_device->playCDDADisc(psyqo::MSF(m_from), callback);
@@ -77,7 +78,11 @@ void CDPlayer::begin() {
 void CDPlayer::update() {
     if (m_waiting || m_locating) return;
     if (m_state == State::Stopped) {
-        if (m_wanted) begin();
+        if (m_wanted) {
+            begin();
+        } else if ((++m_updates % 16) == 0) {
+            checkLid();
+        }
         return;
     }
     if (m_state != State::Playing) return;
@@ -90,12 +95,30 @@ void CDPlayer::update() {
     m_locating = true;
     m_device->getPlaybackLocation(&m_location, [this](psyqo::CDRomDevice::PlaybackLocation *location) {
         m_locating = false;
-        // It says 0 for a track right after a seek.
-        if (!location || m_moved || (location->track == 0) || (location->track > m_tracks)) return;
-        m_track = location->track;
-        // The time counts down in the pause before a track.
-        m_seconds = location->index == 0 ? 0 : location->relative.m * 60 + location->relative.s;
-        m_from = location->absolute.toLBA();
+        if (location) located(*location);
+    });
+}
+
+void CDPlayer::located(const psyqo::CDRomDevice::PlaybackLocation &location) {
+    // It says 0 for a track right after a seek.
+    if (m_moved || (location.track == 0) || (location.track > m_tracks)) return;
+    if ((m_patience > 0) && (int(location.track) < m_track)) {
+        m_patience--;
+        return;
+    }
+    m_patience = 0;
+    m_track = location.track;
+    // The time counts down in the pause before a track.
+    m_seconds = location.index == 0 ? 0 : location.relative.m * 60 + location.relative.s;
+    m_from = location.absolute.toLBA();
+}
+
+// The drive says nothing on its own about the lid while it is not playing.
+void CDPlayer::checkLid() {
+    m_waiting = true;
+    m_device->getStatus(&m_status, [this](bool success) {
+        m_waiting = false;
+        if (success && (m_status & 0x10)) m_state = State::Failed;
     });
 }
 
@@ -105,6 +128,7 @@ void CDPlayer::go(int track) {
     m_seconds = 0;
     m_from = 0;
     m_moved = true;
+    m_patience = 30;
 }
 
 void CDPlayer::previous() { go((m_seconds > 2) || (m_track == 1) ? m_track : m_track - 1); }
@@ -112,7 +136,7 @@ void CDPlayer::previous() { go((m_seconds > 2) || (m_track == 1) ? m_track : m_t
 void CDPlayer::next() { go(m_track + 1); }
 
 void CDPlayer::skip(int seconds) {
-    if (m_from == 0) return;
+    if (!m_wanted || m_moved || (m_from == 0)) return;
     if (seconds < -m_seconds) seconds = -m_seconds;
     const int to = int(m_from) + seconds * FRAMES_PER_SECOND;
     m_from = to < FIRST_FRAME ? FIRST_FRAME : to;

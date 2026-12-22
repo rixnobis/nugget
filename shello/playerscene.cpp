@@ -198,14 +198,16 @@ void PlayerScene::drawText() {
 void PlayerScene::frame() {
     input();
     if (!m_open) {
-        if (m_leaving) {
+        // In the emulator the disc can turn into another one.
+        if (m_leaving || m_checker.isSuccess()) {
             popScene();
             return;
         }
         if (m_checker.lent()) {
             m_open = true;
-            m_player.open(m_checker.device());
+            // This one talks to the drive's registers, and has to come first.
             m_capture.prepare();
+            m_player.open(m_checker.device());
         }
     } else {
         if (m_player.failed()) m_leaving = true;

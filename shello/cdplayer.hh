@@ -44,7 +44,7 @@ class CDPlayer {
     void update();
 
     bool playing() const { return m_wanted; }
-    // The lid was opened, or the disc cannot be read.
+    // The lid was opened.
     bool failed() const { return m_state == State::Failed; }
     int tracks() const { return m_tracks; }
     int track() const { return m_track; }
@@ -60,6 +60,8 @@ class CDPlayer {
   private:
     enum class State : uint8_t { Closed, Stopped, Playing, Failed };
     void begin();
+    void checkLid();
+    void located(const psyqo::CDRomDevice::PlaybackLocation &location);
 
     psyqo::CDRomDevice *m_device = nullptr;
     psyqo::CDRomDevice::PlaybackLocation m_location;
@@ -76,6 +78,9 @@ class CDPlayer {
     unsigned m_tracks = 0;
     int m_track = 1;
     int m_seconds = 0;
+    // A track can start a little early, still in the one before.
+    int m_patience = 0;
+    uint8_t m_status = 0;
     // Where to start: the start of m_track, or this frame of the disc if not 0.
     uint32_t m_from = 0;
 };
