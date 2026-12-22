@@ -98,6 +98,7 @@ const TESTS = [
     'spu-keyon-decode;spu/keyon-decode/spu-keyon-decode',
     'spu-konlatch;spu/konlatch/spu-konlatch',
     'spu-offvoice;spu/offvoice/spu-offvoice',
+    'spu-reverb-address;spu/reverb-address/spu-reverb-address',
     'spu-revirq;spu/revirq/spu-revirq',
     'spu-volsweep;spu/volsweep/spu-volsweep',
     'shell-480i-wait;bios/shell-480i-wait/shell-480i-wait',

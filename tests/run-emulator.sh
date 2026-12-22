@@ -103,6 +103,7 @@ TESTS=(
     "rumble;sio/rumble/rumble;interpreter dynarec;$CESTER;-exec dofile('tests/sio/rumble/setup.lua')"
     "spu-adpcm-decode;spu/adpcm-decode/spu-adpcm-decode;interpreter dynarec;$CESTER;"
     "spu-keyon-decode;spu/keyon-decode/spu-keyon-decode;interpreter dynarec;$CESTER;"
+    "spu-reverb-address;spu/reverb-address/spu-reverb-address;interpreter dynarec;$CESTER;"
     "spu-volsweep;spu/volsweep/spu-volsweep;interpreter;^SPUVOLSWEEP: PASS \(0 failures\);"
     "spu-irqrefire;spu/irqrefire/spu-irqrefire;interpreter;^SPUIRQREFIRE: PASS \(0 failures\);"
     "cop0-write-keeps-registers;cpu/cop0-write-keeps-registers/cop0-write-keeps-registers;interpreter;$CESTER;"
