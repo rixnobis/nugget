@@ -419,6 +419,55 @@ CESTER_TEST(an_interrupt_enabled_again, spu_read_ahead,
     }
 )
 
+// A second key-on while the first note comes to its loop start. The old note reads up to the sample its level
+// goes to 0 on, that one included, and what it reads there still counts. A written address
+// holds there, but a write right after the key-on does not hold in the new note.
+CESTER_TEST(a_key_on_while_the_old_note_reads, spu_read_ahead,
+    setup();
+    blocks(3);
+    const int read = readOf(7, 0x1000, 0);
+    int wrong = 0;
+    int atTheRead = 0;
+    int overwritten = 0;
+    int held = 0;
+    for (int half = 24; half < 52; half++) {
+        for (int kind = 0; kind < 4; kind++) {
+            quiet();
+            const uint16_t t = start(0x1000);
+            // The plain blocks after the end have no loop start, the parked sample has.
+            SPU_VOICES[1].sampleStartAddr = (kind == 3 ? PARKED : SAMPLE + 64) >> 3;
+            if (kind == 1) LSAX(1) = 0x4100;
+            until(t, half * TICKS / 2);
+            SPU_KEY_ON_LOW = 2;
+            if (kind >= 2) LSAX(1) = 0x4100;
+            for (int i = 0; i < 0x10000 && ENVX(1); i++);
+            const int gone = (uint16_t)(now() - t);
+            const uint16_t loop = LSAX(1);
+            // A key-off right after a key-on is lost.
+            samples(8);
+            if (kind == 3) {
+                if (LSAX(1) != PARKED >> 3) held++;
+                continue;
+            }
+            if (kind) {
+                if (loop != 0x4100) overwritten++;
+                continue;
+            }
+            const int moved = loop == (SAMPLE + 16) >> 3;
+            if (near(gone, read)) atTheRead++;
+            if (moved != (gone >= read - TOLERANCE)) {
+                wrong++;
+                ramsyscall_printf("OBS spu-read-ahead second key-on: old note gone at %d, read at %d, moved %d, address %x\n", gone, read, moved, loop);
+            }
+        }
+    }
+    ramsyscall_printf("OBS spu-read-ahead second key-on: wrong %d, right at the read %d, overwritten %d, held %d\n", wrong, atTheRead, overwritten, held);
+    cester_assert_int_eq(0, wrong);
+    cester_assert_int_ge(atTheRead, 1);
+    cester_assert_int_eq(0, overwritten);
+    cester_assert_int_eq(0, held);
+)
+
 // A key-on reads the header of the first block on its own, for the first time four output samples
 // before the first step of the envelope. The interrupt shows one after that. The key-on goes to
 // different places in the two samples between two looks at the key registers.
