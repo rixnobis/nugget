@@ -105,15 +105,43 @@ void CardDirectory::parse() {
     m_used = 0;
     m_recoverable = 0;
     Save save;
-    for (int slot = 0; slot < capacity - 1; slot++) {
-        // An unreadable entry may belong to something. Its block stays as it is.
-        if (!isValid(frames[slot])) m_used |= 1 << slot;
-        if (!isValid(frames[slot]) || (frames[slot].bytes[0] != (IN_USE | FIRST))) continue;
-        const bool whole = follow(slot, &save);
-        for (int i = 0; i < save.count; i++) m_used |= 1 << (save.blocks[i] - 1);
-        // A save with a broken chain cannot be copied. Leave it alone, along with
-        // the blocks it still leads to.
-        if (whole) m_saves[m_saveCount++] = save;
+    // Blocks that more than one save leads to. No such save can be trusted.
+    uint16_t shared = 0;
+    uint16_t inUse = 0;
+    bool unreadable = false;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int slot = 0; slot < capacity - 1; slot++) {
+            // An unreadable entry may belong to something. Its block stays as it is.
+            if (!isValid(frames[slot])) {
+                m_used |= 1 << slot;
+                unreadable = true;
+                continue;
+            }
+            if (kind(slot) == IN_USE) inUse |= 1 << slot;
+            if (frames[slot].bytes[0] != (IN_USE | FIRST)) continue;
+            const bool whole = follow(slot, &save);
+            uint16_t blocks = 0;
+            for (int i = 0; i < save.count; i++) blocks |= 1 << (save.blocks[i] - 1);
+            if (pass == 0) {
+                shared |= m_used & blocks;
+                m_used |= blocks;
+            } else if (whole && ((blocks & shared) == 0)) {
+                m_saves[m_saveCount++] = save;
+            }
+        }
+    }
+    // A save with a broken chain is left alone, along with everything it may lead
+    // to: whatever its entries point at, and with an unreadable entry around, any
+    // block that says it is in use.
+    if (unreadable) m_used |= inUse;
+    for (uint16_t before = 0; before != m_used;) {
+        before = m_used;
+        for (int slot = 0; slot < capacity - 1; slot++) {
+            if (((m_used & (1 << slot)) == 0) || !isValid(frames[slot])) continue;
+            const uint8_t *link = frames[slot].bytes + OFFSET_NEXT;
+            const uint16_t next = link[0] | (link[1] << 8);
+            if (next < capacity - 1) m_used |= 1 << next;
+        }
     }
 
     // When two deleted saves lead to the same block, only the later one still has

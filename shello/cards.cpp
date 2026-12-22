@@ -59,6 +59,7 @@ void Cards::start() {
 void Cards::request(Operation operation, int slot, int save) {
     m_slot = slot;
     m_save = save;
+    m_generation = m_cards[slot].generation;
     m_progress = 0;
     m_result = Result::None;
     m_operation = operation;
@@ -108,27 +109,38 @@ psyqo::Coroutine<> Cards::watch(int slot) {
 
 psyqo::Coroutine<Cards::State> Cards::load(int slot) {
     auto &directory = m_cards[slot].directory;
+    m_cards[slot].generation++;
     auto error = co_await read(slot, 0, &m_buffer);
     if (error != Error::OK) co_return error == Error::NoCard ? State::Empty : State::Broken;
     if ((m_buffer.bytes[0] != 'M') || (m_buffer.bytes[1] != 'C')) co_return State::Unformatted;
 
-    // Smaller cards show the same sectors over and over.
-    directory.capacity = CardDirectory::SLOTS + 1;
-    for (int sector = 128; sector < 1024; sector *= 2) {
-        error = co_await read(slot, sector, &m_readBack);
-        if ((error == Error::OK) && !same(m_buffer, m_readBack)) continue;
-        if ((error != Error::OK) && (error != Error::BadSector)) co_return State::Broken;
-        directory.capacity = sector / SECTORS_PER_BLOCK;
-        break;
-    }
-
     for (int i = 0; i < CardDirectory::SLOTS; i++) {
-        if (i >= directory.capacity - 1) {
-            CardDirectory::freeFrame(&directory.frames[i]);
-            continue;
-        }
         error = co_await read(slot, i + 1, &directory.frames[i]);
         if (error != Error::OK) co_return error == Error::NoCard ? State::Empty : State::Broken;
+    }
+
+    // Smaller cards show the same sectors over and over. Look for the whole
+    // directory, as some formatting programs leave copies of the first sector.
+    directory.capacity = CardDirectory::SLOTS + 1;
+    for (int blocks = 2; blocks <= CardDirectory::SLOTS; blocks *= 2) {
+        bool repeats = true;
+        for (int i = 0; repeats && (i <= CardDirectory::SLOTS); i++) {
+            error = co_await read(slot, blocks * SECTORS_PER_BLOCK + i, &m_readBack);
+            // Past the end, unless it was a glitch.
+            if (error == Error::BadSector) {
+                error = co_await read(slot, blocks * SECTORS_PER_BLOCK + i, &m_readBack);
+                if (error == Error::BadSector) break;
+            }
+            if (error != Error::OK) co_return error == Error::NoCard ? State::Empty : State::Broken;
+            repeats = same(m_readBack, i == 0 ? m_buffer : directory.frames[i - 1]);
+        }
+        if (repeats) {
+            directory.capacity = blocks;
+            break;
+        }
+    }
+    for (int i = directory.capacity - 1; i < CardDirectory::SLOTS; i++) {
+        CardDirectory::freeFrame(&directory.frames[i]);
     }
     directory.parse();
     for (auto &info : m_cards[slot].info) {
@@ -148,8 +160,10 @@ psyqo::Coroutine<> Cards::loadInfo(int slot) {
             auto &info = card.info[i];
             const int sector = card.directory.save(i).blocks[0] * SECTORS_PER_BLOCK;
             if (frame == 0) {
-                if (co_await read(slot, sector, &m_buffer) != Error::OK) co_return;
                 frames[i] = 0;
+                const auto error = co_await read(slot, sector, &m_buffer);
+                if (error == Error::NoCard) co_return;
+                if (error != Error::OK) continue;
                 if ((m_buffer.bytes[0] != 'S') || (m_buffer.bytes[1] != 'C')) continue;
                 __builtin_memcpy(info.title, m_buffer.bytes + OFFSET_TITLE, 64);
                 info.title[64] = 0;
@@ -159,7 +173,12 @@ psyqo::Coroutine<> Cards::loadInfo(int slot) {
                 __builtin_memcpy(palette.colors, m_buffer.bytes + OFFSET_PALETTE, sizeof(palette.colors));
             }
             if (frame >= frames[i]) continue;
-            if (co_await read(slot, sector + 1 + frame, &m_buffer) != Error::OK) co_return;
+            const auto error = co_await read(slot, sector + 1 + frame, &m_buffer);
+            if (error == Error::NoCard) co_return;
+            if (error != Error::OK) {
+                frames[i] = 0;
+                continue;
+            }
             auto &pixels = m_tiles->change(iconTile(slot, i, frame));
             __builtin_memcpy(pixels.words, m_buffer.bytes, sizeof(pixels.words));
             info.icons = frame + 1;
@@ -167,15 +186,38 @@ psyqo::Coroutine<> Cards::loadInfo(int slot) {
     }
 }
 
-// Done if the directory on the card is still the one in memory.
-psyqo::Coroutine<Cards::Result> Cards::checkUnchanged(int slot) {
+// Done if the directory on the card is still the one in memory, leaving out the
+// entries that are being changed.
+psyqo::Coroutine<Cards::Result> Cards::checkUnchanged(int slot, const CardDirectory::Writes *except) {
     auto &card = m_cards[slot];
+    uint16_t skipped = 0;
+    if (except) {
+        for (int i = 0; i < except->count; i++) skipped |= 1 << except->slots[i];
+    }
     if (card.state != State::Ready) co_return Result::NoOtherCard;
     for (int i = 0; i < card.directory.capacity - 1; i++) {
+        if (skipped & (1 << i)) continue;
         const auto error = co_await read(slot, i + 1, &m_buffer);
         if (error == Error::NoCard) co_return Result::Removed;
         if (error != Error::OK) co_return Result::CannotRead;
         if (!same(m_buffer, card.directory.frames[i])) co_return Result::Changed;
+    }
+    co_return Result::Done;
+}
+
+// The BIOS can keep a list of worn out sectors, whose data is somewhere else.
+// Nothing here follows it, so blocks with such a sector are left alone.
+psyqo::Coroutine<Cards::Result> Cards::checkReplacements(int slot, const uint8_t *blocks, int count) {
+    for (int i = 0; i < 20; i++) {
+        const auto error = co_await read(slot, 16 + i, &m_buffer);
+        if (error == Error::NoCard) co_return Result::Removed;
+        if (error != Error::OK) co_return Result::CannotRead;
+        if (!CardDirectory::isValid(m_buffer)) continue;
+        const uint8_t *p = m_buffer.bytes;
+        const uint32_t sector = p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24);
+        for (int b = 0; b < count; b++) {
+            if (sector / SECTORS_PER_BLOCK == blocks[b]) co_return Result::CannotRead;
+        }
     }
     co_return Result::Done;
 }
@@ -212,7 +254,12 @@ psyqo::Coroutine<Cards::Result> Cards::copy(int from, const CardDirectory::Save 
     uint8_t blocks[SAVES];
     if (!target.insert(*save, source.frames[save->blocks[0] - 1], blocks, &writes)) co_return Result::NoRoom;
 
-    auto result = co_await writeEntries(to, &writes, 0, writes.beforeData);
+    auto result = co_await checkReplacements(from, save->blocks, save->count);
+    if (result != Result::Done) co_return result;
+    result = co_await checkReplacements(to, blocks, save->count);
+    if (result != Result::Done) co_return result == Result::CannotRead ? Result::CannotWrite : result;
+
+    result = co_await writeEntries(to, &writes, 0, writes.beforeData);
     if (result != Result::Done) co_return result;
     const int sectors = save->count * SECTORS_PER_BLOCK;
     for (int i = 0; i < sectors; i++) {
@@ -225,6 +272,11 @@ psyqo::Coroutine<Cards::Result> Cards::copy(int from, const CardDirectory::Save 
         if (result != Result::Done) co_return result;
         m_progress = i * 256 / sectors;
     }
+
+    // Somebody could have swapped a card between two sectors.
+    result = co_await checkUnchanged(from, nullptr);
+    if (result == Result::Done) result = co_await checkUnchanged(to, &writes);
+    if (result != Result::Done) co_return result;
 
     result = co_await writeEntries(to, &writes, writes.beforeData, writes.count);
     if (result == Result::CannotWrite) {
@@ -243,7 +295,9 @@ psyqo::Coroutine<Cards::Result> Cards::perform() {
     const int other = slot ^ 1;
     const bool copies = (m_operation == Operation::Copy) || (m_operation == Operation::Move);
     auto &card = m_cards[slot];
-    auto result = co_await checkUnchanged(slot);
+    // Another card may have been read since the request.
+    if ((card.generation != m_generation) || (m_save >= card.directory.saveCount())) co_return Result::Changed;
+    auto result = co_await checkUnchanged(slot, nullptr);
     if (result != Result::Done) {
         if (result != Result::NoOtherCard) card.state = State::Reading;
         co_return result == Result::NoOtherCard ? Result::Changed : result;
@@ -251,13 +305,17 @@ psyqo::Coroutine<Cards::Result> Cards::perform() {
     // The entries change below.
     const auto save = card.directory.save(m_save);
     if (copies) {
-        result = co_await checkUnchanged(other);
+        result = co_await checkUnchanged(other, nullptr);
         if (result == Result::NoOtherCard) co_return result;
         if (result == Result::Done) result = co_await copy(slot, &save, other);
         if ((result == Result::Exists) || (result == Result::NoRoom)) co_return result;
         m_cards[other].state = State::Reading;
         if (result != Result::Done) co_return result;
         if (m_operation == Operation::Copy) co_return result;
+        if (co_await checkUnchanged(slot, nullptr) != Result::Done) {
+            card.state = State::Reading;
+            co_return Result::NotRemoved;
+        }
     }
     CardDirectory::Writes writes;
     if (m_operation == Operation::Restore) {

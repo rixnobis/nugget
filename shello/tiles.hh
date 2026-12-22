@@ -53,7 +53,7 @@ class Tiles {
     };
 
     // Call once, from createScene().
-    void init();
+    void init(psyqo::GPU &gpu);
     // Each marks the tile, or the palette, as changed.
     Pixels &change(int tile) {
         m_changed[tile] = true;

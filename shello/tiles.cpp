@@ -26,13 +26,20 @@ SOFTWARE.
 
 #include "shello/tiles.hh"
 
+#include "psyqo/primitives/misc.hh"
+
 namespace shello {
 
 // Off to the right of the display, next to where Text keeps its font.
 static constexpr psyqo::Vertex c_tilesLocation = {{.x = 896, .y = 0}};
 static constexpr psyqo::Vertex c_palettesLocation = {{.x = 896, .y = 256}};
 
-void Tiles::init() {
+void Tiles::init(psyqo::GPU &gpu) {
+    // The last line of a quad can take texels from the first line of the cell
+    // below, even if nothing was put there.
+    psyqo::Prim::FastFill fill;
+    fill.rect = {.pos = c_tilesLocation, .size = {{.w = 64, .h = 256}}};
+    gpu.sendPrimitive(fill);
     m_tpage.setPageX(c_tilesLocation.x >> 6)
         .setPageY(c_tilesLocation.y >> 8)
         .set(psyqo::Prim::TPageAttr::Tex4Bits)
@@ -84,7 +91,8 @@ void Tiles::begin(psyqo::GPU &gpu) {
 }
 
 void Tiles::draw(int tile, int palette, int x, int y, int scale, psyqo::Color color) {
-    if (m_draws == DRAWS) return;
+    // What is not in VRAM yet can wait for a frame or two.
+    if ((m_draws == DRAWS) || m_changed[tile] || m_paletteChanged[palette]) return;
     auto &fragment = m_quads[m_parity][m_draws++];
     auto &quad = fragment.primitive;
     // One texel of border on each side.

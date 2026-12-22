@@ -70,6 +70,8 @@ class Cards {
         State state = State::Reading;
         CardDirectory directory;
         Info info[SAVES];
+        // Changes each time the directory is read from the start.
+        unsigned generation = 0;
     };
 
     enum class Operation : uint8_t { None, Copy, Move, Delete, Restore };
@@ -83,7 +85,7 @@ class Cards {
         Removed,      // a card went away half way
         CannotRead,
         CannotWrite,
-        NotRemoved,  // the copy of a move is fine, but the original is still there
+        NotRemoved,  // the copy of a move is fine, but removing the original failed
     };
 
     // Call from prepare().
@@ -120,7 +122,8 @@ class Cards {
     psyqo::Coroutine<State> load(int slot);
     psyqo::Coroutine<> loadInfo(int slot);
     psyqo::Coroutine<Result> perform();
-    psyqo::Coroutine<Result> checkUnchanged(int slot);
+    psyqo::Coroutine<Result> checkUnchanged(int slot, const CardDirectory::Writes *except);
+    psyqo::Coroutine<Result> checkReplacements(int slot, const uint8_t *blocks, int count);
     psyqo::Coroutine<Result> copy(int from, const CardDirectory::Save *save, int to);
     psyqo::Coroutine<Result> write(int slot, int sector, const Frame *frame);
     psyqo::Coroutine<Result> writeEntries(int slot, const CardDirectory::Writes *writes, int from, int to);
@@ -138,6 +141,7 @@ class Cards {
     Result m_result = Result::None;
     int m_slot = 0;
     int m_save = 0;
+    unsigned m_generation = 0;
     int m_progress = 0;
 
     Frame m_buffer;

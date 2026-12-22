@@ -270,6 +270,29 @@ TEST_CASE("entries that make no sense", "[cards]") {
         CHECK(directory.saveCount() == 2);
         CHECK(directory.freeBlocks() == 10);
     }
+    SECTION("a save with a bad first entry keeps its other blocks") {
+        card.frames[0].bytes[20] ^= 1;
+        card.load(&directory);
+        CHECK(directory.saveCount() == 1);
+        CHECK(directory.freeBlocks() == 11);
+    }
+    SECTION("two saves that share a block") {
+        card.frames[3].bytes[4 + 1] = 0x40;
+        card.frames[3].bytes[8] = 2;
+        card.frames[3].bytes[9] = 0;
+        card.frames[3].bytes[127] ^= 0x20 ^ 0x40 ^ 0xff ^ 2 ^ 0xff;
+        card.load(&directory);
+        CHECK(directory.saveCount() == 0);
+        CHECK(directory.freeBlocks() == 11);
+    }
+    SECTION("a link into a free block") {
+        card.frames[2].bytes[8] = 8;
+        card.frames[2].bytes[9] = 0;
+        card.frames[2].bytes[127] ^= 0xff ^ 8 ^ 0xff;
+        card.load(&directory);
+        CHECK(directory.saveCount() == 1);
+        CHECK(directory.freeBlocks() == 10);
+    }
 }
 
 TEST_CASE("two deleted saves that lead to the same block", "[cards]") {

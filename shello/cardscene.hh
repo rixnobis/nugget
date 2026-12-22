@@ -46,7 +46,7 @@ class CardScene final : public psyqo::Scene {
     CardScene(Text &text, const CDChecker &checker) : m_text(text), m_checker(checker) {}
     // Call from the application's prepare() and createScene().
     void prepare(psyqo::GPU &gpu);
-    void init() { m_tiles.init(); }
+    void init() { m_tiles.init(*m_gpu); }
     bool padConnected() const;
     // True once each time START is pushed.
     bool startPushed();

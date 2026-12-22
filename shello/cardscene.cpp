@@ -117,7 +117,7 @@ static const char *describe(Cards::Result result) {
         case Result::CannotWrite:
             return "The card cannot be written.";
         case Result::NotRemoved:
-            return "Copied, but the original stays.";
+            return "Copied, but not removed cleanly.";
     }
     return "Done.";
 }
@@ -243,6 +243,9 @@ void CardScene::input() {
         m_repeat = REPEAT_RATE;
         pushed |= held & c_directions;
     }
+
+    // On the way out only a report can still be answered.
+    if (m_leaving && (m_mode != Mode::Report)) pushed = 0;
 
     switch (m_mode) {
         case Mode::Browse:
@@ -389,7 +392,14 @@ void CardScene::drawSelection() {
     } else {
         if ((m_titleSlot != m_slot) || (m_titleSave != m_cursor)) setTitle();
         if (m_glyphs == 0) {
-            m_text.print(m_title, LEFT, 256, 2, c_white);
+            // A title in one-byte characters can take two lines.
+            static constexpr int LINE = 35;
+            char first[LINE + 1];
+            int length = 0;
+            for (; (length < LINE) && m_title[length]; length++) first[length] = m_title[length];
+            first[length] = 0;
+            m_text.print(first, LEFT, 256, 2, c_white);
+            if (m_title[length]) m_text.print(m_title + length, LEFT, 288, 2, c_white);
         } else {
             for (int i = 0; i < m_glyphs; i++) {
                 m_tiles.draw(FIRST_GLYPH + i, GLYPH_PALETTE, LEFT + (i % GLYPHS_PER_LINE) * 34,
@@ -469,7 +479,9 @@ void CardScene::frame() {
     input();
     // Somebody put a game in.
     if (m_checker.isSuccess()) m_leaving = true;
-    if (m_leaving && (m_mode != Mode::Work)) {
+    // Bad news stays until somebody has seen it.
+    const bool news = (m_mode == Mode::Report) && (m_cards.result() != Cards::Result::Done);
+    if (m_leaving && (m_mode != Mode::Work) && !news) {
         m_cards.stop();
         if (m_cards.done()) {
             popScene();
