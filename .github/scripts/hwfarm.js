@@ -111,6 +111,7 @@ const TESTS = [
     'spu-offvoice;spu/offvoice/spu-offvoice',
     'spu-revirq;spu/revirq/spu-revirq',
     'spu-volsweep;spu/volsweep/spu-volsweep',
+    'shello-bootline;bios/shello-bootline/shello-bootline',
     'shell-480i-wait;bios/shell-480i-wait/shell-480i-wait',
     'sio-reset;sio/reset/sio-reset',
     'sio1-misc;sio/sio1-misc/sio1-misc',
