@@ -75,11 +75,14 @@ static void address(uint32_t a) {
 static void put(unsigned count, uint16_t first) {
     for (unsigned i = 0; i < count; i++) DATA_PORT = first + i;
 }
-static void start(int read, unsigned blocks, uint16_t *buffer) {
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | (read ? 0x22000000 : 0x20000000);
+static void startAny(uint32_t bcr, uint32_t chcr, uint16_t *buffer) {
+    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | ((chcr & 1) ? 0x20000000 : 0x22000000);
     DMA_CTRL[DMA_SPU].MADR = (uint32_t)buffer & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = (blocks << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = read ? 0x01000200 : 0x01000201;
+    DMA_CTRL[DMA_SPU].BCR = bcr;
+    DMA_CTRL[DMA_SPU].CHCR = chcr;
+}
+static void start(int read, unsigned blocks, uint16_t *buffer) {
+    startAny((blocks << 16) | 0x10, read ? 0x01000200 : 0x01000201, buffer);
 }
 static int busy(void) { return (DMA_CTRL[DMA_SPU].CHCR & 0x01000000) != 0; }
 static void finish(void) { for (int i = 0; i < 0x100000 && busy(); i++); }
@@ -341,4 +344,78 @@ CESTER_TEST(a_read_leaves_the_address_ahead, transfer_tests,
     control(0);
     cester_assert_uint_eq(8, landed(96, 0x7700));
     cester_assert_uint_eq(1, untouched(0, 96));
+)
+
+// Sync mode 0 is one block of as many words as the FIFO takes, forced or not, and the registers stay.
+CESTER_TEST(dma_burst_write, transfer_tests,
+    static const uint8_t sizes[] = {1, 4, 16, 17, 32};
+    for (int forced = 0; forced < 2; forced++) {
+        for (unsigned i = 0; i < 5; i++) {
+            clear();
+            address(AREA);
+            control(0x20);
+            startAny(sizes[i], forced ? 0x11000001 : 0x01000001, s_data);
+            finish();
+            cester_assert_uint_eq((uint32_t)s_data & 0x1fffffff, DMA_CTRL[DMA_SPU].MADR);
+            cester_assert_uint_eq(sizes[i], DMA_CTRL[DMA_SPU].BCR);
+            cester_assert_uint_eq(1, DMA_CTRL[DMA_SPU].CHCR);
+            samples(4);
+            control(0);
+            const unsigned count = sizes[i] > 16 ? 32 : sizes[i] * 2;
+            cester_assert_uint_eq(count, landed(0, 0x4400));
+            cester_assert_uint_eq(1, untouched(count, SIZE));
+        }
+    }
+)
+
+CESTER_TEST(dma_burst_read, transfer_tests,
+    dma(0, AREA, s_data, SIZE / 32);
+    for (unsigned i = 0; i < SIZE; i++) s_area[i] = 0x5555;
+    address(AREA);
+    control(0x30);
+    startAny(20, 0x11000000, s_area);
+    finish();
+    cester_assert_uint_eq((uint32_t)s_area & 0x1fffffff, DMA_CTRL[DMA_SPU].MADR);
+    cester_assert_uint_eq(20, DMA_CTRL[DMA_SPU].BCR);
+    control(0);
+    for (unsigned i = 0; i < 32; i++) cester_assert_uint_eq(0x4400 + i, s_area[i]);
+    // The FIFO gives its last halfword for what it does not have.
+    for (unsigned i = 32; i < 40; i++) cester_assert_uint_eq(0x441f, s_area[i]);
+    cester_assert_uint_eq(1, untouched(40, SIZE));
+)
+
+CESTER_TEST(dma_chopped_burst_moves_the_registers, transfer_tests,
+    address(AREA);
+    control(0x20);
+    startAny(16, 0x11770101, s_data);
+    finish();
+    cester_assert_uint_eq(((uint32_t)s_data & 0x1fffffff) + 64, DMA_CTRL[DMA_SPU].MADR);
+    cester_assert_uint_eq(0, DMA_CTRL[DMA_SPU].BCR);
+    samples(4);
+    control(0);
+    cester_assert_uint_eq(32, landed(0, 0x4400));
+)
+
+// 128 words in blocks of one: a write keeps up with the SPU's 24 halfwords a sample, a read does not.
+CESTER_TEST(dma_blocks_of_one_word, transfer_tests,
+    address(AREA);
+    control(0x20);
+    uint16_t from = now();
+    startAny((128 << 16) | 1, 0x01000201, s_data);
+    finish();
+    const uint16_t write = now() - from;
+    samples(4);
+    control(0);
+    cester_assert_uint_ge(write, 7700);
+    cester_assert_uint_le(write, 8600);
+    address(AREA);
+    control(0x30);
+    from = now();
+    startAny((128 << 16) | 1, 0x01000200, s_area);
+    finish();
+    const uint16_t read = now() - from;
+    control(0);
+    cester_assert_uint_ge(read, 11800);
+    cester_assert_uint_le(read, 12700);
+    for (unsigned i = 0; i < SIZE; i++) cester_assert_uint_eq(0x4400 + i, s_area[i]);
 )
