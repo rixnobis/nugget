@@ -471,3 +471,43 @@ CESTER_TEST(dma_forced_without_a_request, transfer_tests,
     for (unsigned i = 0; i < 32; i++) cester_assert_uint_eq(0xffff, s_area[i]);
     cester_assert_uint_eq(1, untouched(32, SIZE));
 )
+
+// A strobe of one cycle, 1F801014h bits 24-27 at 0, is too short for a read: FFFFh first in every block, and
+// the rest one halfword late. Now and then a console gets one more wrong.
+CESTER_TEST(dma_read_with_a_short_strobe, transfer_tests,
+    dma(0, AREA, s_data, SIZE / 32);
+    address(AREA);
+    control(0x30);
+    const uint32_t dev4 = HW_U32(0x1f801014);
+    HW_U32(0x1f801014) = 0x200931e1;
+    DMA_CTRL[DMA_SPU].MADR = (uint32_t)s_area & 0x1fffffff;
+    DMA_CTRL[DMA_SPU].BCR = ((SIZE / 32) << 16) | 0x10;
+    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
+    finish();
+    HW_U32(0x1f801014) = dev4;
+    control(0);
+    unsigned first = 0;
+    unsigned late = 0;
+    for (unsigned i = 0; i < SIZE; i++) {
+        if (i % 32) {
+            if (s_area[i] == 0x4400 + i - 1) late++;
+        } else if (s_area[i] == 0xffff) {
+            first++;
+        }
+    }
+    cester_assert_uint_eq(SIZE / 32, first);
+    cester_assert_uint_ge(late, SIZE / 32 * 28);
+)
+
+CESTER_TEST(dma_control_bits, transfer_tests,
+    const uint32_t dpcr = DPCR;
+    DPCR = dpcr & ~0x08888888;
+    for (int i = 0; i < 6; i++) {
+        const uint32_t before = DMA_CTRL[i].CHCR;
+        DMA_CTRL[i].CHCR = 0xeeffffff;
+        const uint32_t all = DMA_CTRL[i].CHCR;
+        DMA_CTRL[i].CHCR = before & ~0x11000000;
+        cester_assert_uint_eq(0x60770703, all);
+    }
+    DPCR = dpcr;
+)
