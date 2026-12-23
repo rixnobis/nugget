@@ -150,6 +150,17 @@ int main() {
                       SPU_ENDX_LOW & 0xffff, relatched ? "SET" : "clear", SPU_VOICES[1].currentVolume & 0xffff,
                       relatchSpins);
 
+    /* A write clears the whole register, whatever the value. The voices stand still, so that nothing sets a bit
+       again. */
+    SPU_VOICES[0].sampleRate = 0;
+    SPU_VOICES[1].sampleRate = 0;
+    for (volatile int i = 0; i < 2000; i++);
+    const uint16_t beforeWrite = SPU_ENDX_LOW;
+    SPU_ENDX_LOW = 0xffff;
+    for (volatile int i = 0; i < 2000; i++);
+    const uint16_t afterWrite = SPU_ENDX_LOW;
+    ramsyscall_printf("SPUENDX: write ffff ENDX_LOW=%04x -> %04x\n", beforeWrite, afterWrite);
+
     /* Verdict. Each check names what it would mean if it failed, because a bare
        index number in a log is not a diagnosis. */
     int failures = 0;
@@ -184,6 +195,11 @@ int main() {
 
     if (!relatched) {
         ramsyscall_printf("SPUENDX: FAIL - voice 1 never re-latched after the second key-on\n");
+        failures++;
+    }
+
+    if ((beforeWrite & 3) != 3 || (afterWrite & 3)) {
+        ramsyscall_printf("SPUENDX: FAIL - a write did not clear the bits\n");
         failures++;
     }
 
