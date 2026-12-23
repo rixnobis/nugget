@@ -419,3 +419,55 @@ CESTER_TEST(dma_blocks_of_one_word, transfer_tests,
     cester_assert_uint_le(read, 12700);
     for (unsigned i = 0; i < SIZE; i++) cester_assert_uint_eq(0x4400 + i, s_area[i]);
 )
+
+// Without bit 28 a transfer waits for the SPU to ask, and for DPCR, and then goes on by itself.
+CESTER_TEST(dma_waits, transfer_tests,
+    static const uint32_t chcrs[] = {0x01000201, 0x01000001};
+    static const uint32_t bcrs[] = {0x20010, 0x10};
+    for (int i = 0; i < 2; i++) {
+        for (int byChannel = 0; byChannel < 2; byChannel++) {
+            clear();
+            address(AREA);
+            if (byChannel) {
+                control(0x20);
+                DPCR &= ~0x00080000;
+            }
+            startAny(bcrs[i], chcrs[i], s_data);
+            samples(8);
+            const int waits = busy();
+            if (byChannel) {
+                DPCR |= 0x00080000;
+            } else {
+                SPU_CTRL = 0xc020;
+            }
+            for (int n = 0; n < 100 && busy(); n++) samples(1);
+            const int over = !busy();
+            samples(4);
+            control(0);
+            cester_assert_int_eq(1, waits);
+            cester_assert_int_eq(1, over);
+            cester_assert_uint_eq(i ? 32 : 64, landed(0, 0x4400));
+        }
+    }
+)
+
+// Forced while the SPU does not ask, a block gets lost, and one read from it is all ones.
+CESTER_TEST(dma_forced_without_a_request, transfer_tests,
+    address(AREA);
+    startAny(0x10, 0x01000001, s_data);
+    samples(2);
+    const int waits = busy();
+    DMA_CTRL[DMA_SPU].CHCR = 0x11000001;
+    samples(2);
+    const int over = !busy();
+    cester_assert_int_eq(1, waits);
+    cester_assert_int_eq(1, over);
+    cester_assert_uint_eq(1, untouched(0, SIZE));
+    dma(1, AREA, s_area, SIZE / 32);
+    cester_assert_uint_eq(1, untouched(0, SIZE));
+    address(AREA);
+    startAny(0x10, 0x11000000, s_area);
+    finish();
+    for (unsigned i = 0; i < 32; i++) cester_assert_uint_eq(0xffff, s_area[i]);
+    cester_assert_uint_eq(1, untouched(32, SIZE));
+)
