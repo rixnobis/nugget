@@ -24,7 +24,7 @@ SOFTWARE.
 
 */
 
-// A voice goes by the pitch it finds at its own turn in the sample. Voice 1 has its turn at the start of a
+// A voice goes by the pitch it finds at its own turn in the sample. Voice 1 has its turn near the start of a
 // sample and voice 15 336 cycles later, so of two writes about 170 cycles into a sample the one to voice 15
 // still counts in it, and the one to voice 1 from the next sample on.
 
