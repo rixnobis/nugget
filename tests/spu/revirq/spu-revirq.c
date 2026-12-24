@@ -141,7 +141,8 @@ static int bursts_in_one_lap(int count) {
     const uint32_t lap = 16384u * 192u;
     int n = 0;
     for (int i = 0; i < count && i < MAX_EVENTS; i++)
-        if (s_events[i] >= lap / 16 && s_events[i] < lap + lap / 16) n++;
+        // The bursts come every lap / 32, so these edges are halfway between two of them.
+        if (s_events[i] >= 3 * lap / 64 && s_events[i] < lap + 3 * lap / 64) n++;
     return n;
 }
 
