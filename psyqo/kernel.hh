@@ -158,6 +158,9 @@ enum class IRQ : unsigned {
 
 /**
  * @brief Stops the execution of the application.
+ *
+ * @details The message is printed, except in a release build. A host is only
+ * told that the application stopped if `Monitor::registerCrashReport` is used.
  */
 [[noreturn]] static inline void abort(const char* msg,
                                       std::source_location location = std::source_location::current()) {
@@ -360,6 +363,10 @@ void addInitializer(eastl::function<void(Application&)>&& lambda);
 void addOnFrame(eastl::function<void()>&& lambda);
 void beginFrame();
 [[noreturn]] void crashHandler(uint32_t exceptionCode, uint32_t* kernelRegisters);
+// Called by crashHandler when its screen is drawn, and not expected to return.
+extern void (*crashReport)(uint32_t exceptionCode, uint32_t* kernelRegisters);
+// Has report called when the program crashes, after the screen of installCrashHandler if it is used.
+void setCrashReport(void (*report)(uint32_t exceptionCode, uint32_t* kernelRegisters));
 }  // namespace Internal
 
 /**
