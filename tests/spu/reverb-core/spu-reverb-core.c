@@ -191,6 +191,32 @@ static int stages(const char *name, const struct Coefficients *c, int noiseShift
     return wrong[0] + wrong[1] + wrong[2] + wrong[3];
 }
 
+// The area holds 1000h, and nothing but one coefficient is on. Its tap goes to a cell that is written in the same
+// step. Returns what is stored, or 1 if the sides differ.
+static int sameCell(int coefficient, int tap, const int *cell, uint16_t value, const int *result) {
+    volatile uint16_t *r = (volatile uint16_t *)SPU_REVERB;
+    for (int i = 0; i < AREA; i++) s_area[i] = 0x1000;
+    spu_dma_write(BASE, s_area, sizeof(s_area));
+    for (int i = 0; i < 32; i++) r[i] = i >= 10 && i < 30 ? SPOT(8, 0) / 4 : 0;
+    r[2] = 0x7fff;
+    r[coefficient] = value;
+    for (int side = 0; side < 2; side++) {
+        r[10 + side] = s_same[side] / 4;
+        r[18 + side] = s_diff[side] / 4;
+        r[26 + side] = SPOT(28 + side, 0) / 4;
+        r[28 + side] = SPOT(30 + side, 0) / 4;
+        if (tap >= 0) r[tap + side] = cell[side] / 4;
+    }
+    if (tap < 0) r[1] = SPOT(2, 0) / 4;
+    lines(20);
+    SPU_REVERB_ADDR = BASE >> 3;
+    SPU_CTRL = 0xc080;
+    lines(330);
+    readArea();
+    const int left = s_area[result[0] / REGION * REGION + 200];
+    return left == s_area[result[1] / REGION * REGION + 200] ? left : 1;
+}
+
 static const int16_t s_taps[20] = {
     -0x0001, 0x0002, -0x000a, 0x0023, -0x0067, 0x010a, -0x0268, 0x0534, -0x0b90, 0x2806,
     0x2806, -0x0b90, 0x0534, -0x0268, 0x010a, -0x0067, 0x0023, -0x000a, 0x0002, -0x0001,
@@ -290,6 +316,17 @@ CESTER_TEST(minus_one, spu_reverb_core,
     cester_assert_int_eq(0, stages("-1, first", &first, 2));
     cester_assert_int_eq(0, stages("-1, second", &second, 2));
     cester_assert_int_eq(0, stages("-1, all", &all, 0));
+)
+
+// Where a tap reads the very cell that the unit writes in the same step, the order counts.
+CESTER_TEST(reads_and_writes_of_one_cell, spu_reverb_core,
+    quiet();
+    // The first comb tap is read before the second reflection is written, the second one after it. The reflections
+    // write 0.
+    cester_assert_int_eq(0xfff, sameCell(3, 12, s_diff, 0x7fff, s_apf1));
+    cester_assert_int_eq(0, sameCell(4, 14, s_diff, 0x7fff, s_apf1));
+    // The tap of the second all-pass is read before the first one is written: 1000h without it, half of that with it.
+    cester_assert_int_eq(0x800, sameCell(9, -1, s_apf1, 0x4000, s_apf2));
 )
 
 // The voices are added up in full, and the sum is clamped before the filter.
