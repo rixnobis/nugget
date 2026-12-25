@@ -51,13 +51,11 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define SAMPLE 0x20000u
 #define PARKED 0x30000u
 #define LSAX(v) (*(volatile uint16_t *)(0x1f801c0e + (v) * 16))
-#define ENVX(v) (*(volatile uint16_t *)(0x1f801c0c + (v) * 16))
-#define ENDX_LOW (*(volatile uint16_t *)0x1f801d9c)
-#define SPU_IRQA (*(volatile uint16_t *)0x1f801da4)
 // Root counter 2 at an eighth of the system clock.
 #define TICKS 96u
 // How far a time may be off, in ticks. The consoles are within -14 and +5.
@@ -67,7 +65,7 @@ SOFTWARE.
 
 CESTER_BODY(
 static uint16_t s_data[64] __attribute__((aligned(4)));
-static int16_t s_ring[1024] __attribute__((aligned(4)));
+static int16_t s_ring[512] __attribute__((aligned(4)));
 static const uint16_t c_pitches[4] = {0x0100, 0x0400, 0x1000, 0x2000};
 
 static uint16_t now(void) { return (uint16_t)COUNTERS[2].value; }
@@ -91,26 +89,11 @@ static void setup(void) {
     SPU_NOISE_EN_LOW = 0;
     SPU_NOISE_EN_HIGH = 0;
     SPU_RAM_DTC = 4;
-    for (int i = 0; i < 32; i++) ((volatile uint16_t *)SPU_REVERB)[i] = 0;
-    SPU_REVERB_ADDR = 0xffff;
-    // Silent voices raise IRQ9 as well: all of them wait in another sample, looping.
-    for (int i = 0; i < 64; i++) s_data[i] = (i & 7) ? 0 : 0x0700;
-    spu_dma_write(PARKED, s_data, sizeof(s_data));
-    for (int i = 0; i < 24; i++) {
-        SPU_VOICES[i].adsrLo = 0;
-        SPU_VOICES[i].adsrHi = 0;
-        SPU_VOICES[i].sampleRate = 0;
-        SPU_VOICES[i].sampleStartAddr = PARKED >> 3;
-    }
-    SPU_KEY_ON_LOW = 0xffff;
-    SPU_KEY_ON_HIGH = 0xff;
-    samples(30);
-    SPU_KEY_OFF_LOW = 0xffff;
-    SPU_KEY_OFF_HIGH = 0xffff;
-    samples(200);
+    spu_park_reverb();
+    spu_park_voices(PARKED);
 }
 
-// Four blocks: plain, loop start, plain, and an end block with these flags.
+// Eight blocks: plain, loop start, plain, an end block with these flags, and four plain ones.
 static void blocks(unsigned end) {
     for (int i = 0; i < 64; i++) s_data[i] = (i & 7) ? 0x1111 : 0;
     s_data[8] = 0x0400;
@@ -136,8 +119,11 @@ static uint16_t start(unsigned pitch) {
     LSAX(1) = PARKED >> 3;
     samples(3);
     SPU_KEY_ON_LOW = 2;
-    while (!ENVX(1));
-    return now();
+    int left = 0x10000;
+    while (!ENVX(1) && --left);
+    const uint16_t time = now();
+    if (!left) s_timeouts++;
+    return time;
 }
 
 static unsigned since(uint16_t *last, uint32_t *total) {
@@ -158,19 +144,8 @@ static int near(int got, int expected) {
 }
 
 static void capture(void) {
-    const uint16_t address = 0x800 >> 3;
-    SPU_RAM_DTA = address;
-    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != address; i++);
-    SPU_CTRL = (SPU_CTRL & ~0x30) | 0x30;
-    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)s_ring & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = ((1024 >> 6) << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x1000000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
-    samples(20);
-    SPU_CTRL = SPU_CTRL & ~0x30;
-    samples(12);
+    spu_dma_read(0x0800, s_ring, sizeof(s_ring));
+    samples(32);
 }
 
 static uint16_t play(uint16_t t, unsigned count, unsigned each) {
@@ -205,6 +180,15 @@ static void replace(unsigned after, int *old, int *fresh) {
 }
 )
 
+CESTER_BEFORE_ALL(spu_read_ahead,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
+)
+
+CESTER_BEFORE_EACH(spu_read_ahead, testname, testindex,
+    s_timeouts = 0;
+)
+
 CESTER_TEST(loop_start_and_end, spu_read_ahead,
     setup();
     for (unsigned end = 3; end != (unsigned)-1; end -= 2) {
@@ -234,6 +218,7 @@ CESTER_TEST(loop_start_and_end, spu_read_ahead,
             cester_assert_int_eq(1, envxRight);
         }
     }
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 CESTER_TEST(interrupts, spu_read_ahead,
@@ -244,11 +229,11 @@ CESTER_TEST(interrupts, spu_read_ahead,
         // Every 8 bytes from block 1 on.
         for (unsigned unit = 2; unit < 8; unit++) {
             quiet();
-            SPU_IRQA = 0x7fff8 >> 3;
+            SPU_IRQ_ADDR = 0x7fff8 >> 3;
             uint16_t last = start(pitch);
             uint32_t total = 0;
             int hit = -1;
-            SPU_IRQA = (SAMPLE >> 3) + unit;
+            SPU_IRQ_ADDR = (SAMPLE >> 3) + unit;
             SPU_CTRL = 0xc040;
             while (total < TICKS * 2400) {
                 const int t = since(&last, &total);
@@ -263,6 +248,7 @@ CESTER_TEST(interrupts, spu_read_ahead,
             cester_assert_int_eq(1, right);
         }
     }
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 CESTER_TEST(new_data, spu_read_ahead,
@@ -284,6 +270,7 @@ CESTER_TEST(new_data, spu_read_ahead,
     replace(74, &old, &fresh);
     cester_assert_int_ge(old, 430);
     cester_assert_int_eq(0, fresh);
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 // Block 1 ends and repeats. The repeat address changes from a sample that ends to one that loops.
@@ -309,6 +296,7 @@ CESTER_TEST(repeat_address, spu_read_ahead,
             cester_assert_int_eq(after < 48, plays);
         }
     }
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 CESTER_BODY(
@@ -358,7 +346,7 @@ CESTER_TEST(a_header_changed_under_the_voice, spu_read_ahead,
         s_data[24] = 0x0300;
         spu_dma_write(SAMPLE, s_data, sizeof(s_data));
         quiet();
-        SPU_IRQA = (SAMPLE + 48) >> 3;
+        SPU_IRQ_ADDR = (SAMPLE + 48) >> 3;
         uint16_t last = start(0x0100);
         uint32_t total = 0;
         int loop = -1;
@@ -385,6 +373,7 @@ CESTER_TEST(a_header_changed_under_the_voice, spu_read_ahead,
                           isAt(next, change->next);
         cester_assert_int_eq(1, right);
     }
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 // Enabling IRQ9 counts for what is read after it, and shows one output sample later. So it comes again
@@ -400,12 +389,14 @@ CESTER_TEST(an_interrupt_enabled_again, spu_read_ahead,
                 const int after = length - (int)TICKS * 2 + (late ? 32 : -48);
                 if (after < 24) continue;
                 quiet();
-                SPU_IRQA = ((SAMPLE + 32) >> 3) + half;
+                SPU_IRQ_ADDR = ((SAMPLE + 32) >> 3) + half;
                 start(c_pitches[p]);
                 SPU_CTRL = 0xc040;
-                while (!(SPU_STATUS & 0x40));
+                int left = 0x40000;
+                while (!(SPU_STATUS & 0x40) && --left);
                 const uint16_t seen = now();
                 SPU_CTRL = 0xc000;
+                if (!left) s_timeouts++;
                 until(seen, after);
                 SPU_CTRL = 0xc040;
                 until(now(), TICKS * 4);
@@ -417,6 +408,7 @@ CESTER_TEST(an_interrupt_enabled_again, spu_read_ahead,
             }
         }
     }
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 // A second key-on while the first note comes to its loop start. The old note reads up to the sample its level
@@ -466,6 +458,7 @@ CESTER_TEST(a_key_on_while_the_old_note_reads, spu_read_ahead,
     cester_assert_int_ge(atTheRead, 1);
     cester_assert_int_eq(0, overwritten);
     cester_assert_int_eq(0, held);
+    cester_assert_int_eq(0, s_timeouts);
 )
 
 // A key-on reads the header of the first block on its own, for the first time four output samples
@@ -479,28 +472,27 @@ CESTER_TEST(interrupt_at_the_first_block, spu_read_ahead,
         SPU_VOICES[1].sampleRate = n & 1 ? 0x1000 : 0x0100;
         SPU_VOICES[1].sampleStartAddr = SAMPLE >> 3;
         // The voice may still be in that block.
-        SPU_IRQA = 0x7fff8 >> 3;
+        SPU_IRQ_ADDR = 0x7fff8 >> 3;
         SPU_VOICES[1].adsrLo = 0x00ff;
         SPU_VOICES[1].adsrHi = 0x1fdf;
         samples(3);
-        while (!(SPU_STATUS & 0x0800));
-        while (SPU_STATUS & 0x0800);
-        until(now(), TICKS * 8 + 24 * n);
+        until(edge(), TICKS * 8 + 24 * n);
         const uint16_t origin = now();
         SPU_KEY_ON_LOW = 2;
-        SPU_IRQA = SAMPLE >> 3;
+        SPU_IRQ_ADDR = SAMPLE >> 3;
         SPU_CTRL = 0xc040;
         int early = (SPU_STATUS & 0x40) != 0;
         int hit = -1;
         int step = -1;
-        while (step < 0) {
+        for (int i = 0; i < 0x10000 && step < 0; i++) {
             const int t = (uint16_t)(now() - origin);
             if (hit < 0 && (SPU_STATUS & 0x40)) hit = t;
             if (ENVX(1)) step = t;
         }
         SPU_CTRL = 0xc000;
         ramsyscall_printf("OBS spu-read-ahead key-on %d: IRQ9 after %d, first step after %d\n", 24 * n, hit, step);
-        const int right = !early && near(step - hit, 3 * TICKS);
+        const int right = !early && hit >= 0 && step >= 0 && near(step - hit, 3 * TICKS);
         cester_assert_int_eq(1, right);
     }
+    cester_assert_int_eq(0, s_timeouts);
 )

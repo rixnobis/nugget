@@ -85,7 +85,8 @@ static int expected(int exponential, int decrease, int negative, unsigned rate, 
     return level > 0x7fff ? 0x7fff : level < -0x8000 ? -0x8000 : level;
 }
 
-// Starts it with the write, and collects the levels until nothing has moved for four steps.
+// Starts it with the write, and collects the levels until nothing has moved for 16 steps, or four of an
+// exponential increase above 6000h. At the rates with a step in every sample it is 7 samples or more.
 static int follow(uint32_t level, uint32_t address, uint16_t value, unsigned rate) {
     const unsigned shift = rate >> 2;
     const unsigned quiet = 4 * (shift > 9 ? TICKS << (shift - 9) : TICKS) + 300;
@@ -130,6 +131,11 @@ static void show(const char *what, unsigned value, int count) {
     for (int i = 0; i < count; i++) ramsyscall_printf(" %d", s_seen[i]);
     ramsyscall_printf("\n");
 }
+)
+
+CESTER_BEFORE_ALL(spu_sweep_steps,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
 )
 
 CESTER_TEST(volume_sweeps, spu_sweep_steps,

@@ -56,6 +56,7 @@ SOFTWARE.
 #endif
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define LEVEL 0x2000u
 #define RAMP 0x2010u
@@ -73,12 +74,6 @@ CESTER_BODY(
     // In units of 8 cycles, 96 of them to a sample.
     static void until(uint16_t origin, unsigned ticks) { while ((uint16_t)(now() - origin) < ticks); }
     static void samples(unsigned n) { while (n--) until(now(), 96); }
-    // The first thing a sample does is to put SPUSTAT together.
-    static uint16_t edge() {
-        while ((SPU_STATUS & 0x0800) == 0);
-        while ((SPU_STATUS & 0x0800) != 0);
-        return now();
-    }
 
     static void readTape(uint32_t from, int16_t *to) {
         SPU_CTRL = SPU_CTRL & ~0x30;
@@ -97,7 +92,8 @@ CESTER_BODY(
         samples(4);
     }
 
-    // Where the step is, in samples, or -1 without one.
+    // Where the step is, in samples, or -1 without one. The sum always comes out half way between two samples, or
+    // 1/100 less where the divisions cut it off. Adding 25 before the last division takes both down to the same sample.
     static int place(const int16_t *written) {
         volatile const int16_t *tape = written;
         const int start = tape[28];
@@ -152,8 +148,9 @@ CESTER_BODY(
             case OFF: SPU_CTRL = 0x4080; break;
             case PITCH: l[2] = 0; r[2] = 0; break;
         }
-        until(start, 96 * 680);
-        samples(200);
+        // Two waits: a single one for 680 samples is so close to a turn of the counter that it can miss its end.
+        until(start, 96 * 400);
+        samples(480);
         SPU_CTRL = 0xc000;
         samples(8);
         readTape(TAPE_LEFT, s_tape[0]);
@@ -168,11 +165,18 @@ CESTER_BODY(
     }
 
     // At 72 ticks all voices have had their turn, and the bit has been looked at. Between there and the same
-    // place a sample later, the tick from which on a write counts a sample later, for both sides.
+    // place a sample later, the tick from which on a write counts a sample later, for both sides. -1 for a side
+    // where the first write is not heard, or the last one is heard in the same sample as the first.
     static void turns(enum Write what, unsigned left, unsigned right, int result[2]) {
         int first[2];
+        int last[2];
         record(what, left, right, 74, first);
+        record(what, left, right, 74 + 96, last);
         for (int side = 0; side < 2; side++) {
+            if ((last[side] == first[side]) || ((what != PITCH) && ((first[side] < 0) || (last[side] < 0)))) {
+                result[side] = -1;
+                continue;
+            }
             int low = 74;
             int high = 74 + 96;
             while (high - low > 1) {
@@ -201,19 +205,24 @@ CESTER_BODY(
             ramsyscall_printf("voice %d at %d, voice %d at %d\n", pairs[i][0], at[0], pairs[i][1], at[1]);
             for (int side = 0; side < 2; side++) {
                 const int off = at[side] - zero - 3 * pairs[i][side];
-                if ((off < -4) || (off > 4)) good = 0;
+                if ((at[side] < 0) || (off < -4) || (off > 4)) good = 0;
             }
         }
         // Soon after the start of a sample, which edge() sees a little late.
-        if ((zero < 84) || (zero > 98)) good = 0;
+        if ((zero < 84) || (zero > 98) || s_timeouts) good = 0;
         return good;
     }
 )
 
 CESTER_BEFORE_ALL(voice_turns_tests,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
     COUNTERS[2].mode = 0x0200;
     DPCR |= 0x000b0000;
     SPU_CTRL = 0xc000;
+    // The unit writes at the old address until it gets a new one, so it has this one before bit 7 is ever set.
+    spu_park_reverb();
+    SPU_REVERB_ADDR = 0xfc00;
     SPU_VOL_MAIN_LEFT = 0;
     SPU_VOL_MAIN_RIGHT = 0;
     SPU_REVERB_LEFT = 0;
@@ -240,13 +249,16 @@ CESTER_BEFORE_ALL(voice_turns_tests,
     }
     spu_dma_write(LEVEL, s_blocks, sizeof(s_blocks));
     volatile uint16_t *reverb = (volatile uint16_t *)SPU_REVERB;
-    for (int i = 0; i < 32; i++) reverb[i] = 0;
     // The input goes to the two tapes and nowhere else that is not written again later.
     reverb[2] = 0x7fff;
     reverb[11] = (TAPE_RIGHT - TAPE_LEFT) >> 3;
     reverb[18] = reverb[19] = 1;
     reverb[26] = reverb[27] = reverb[28] = reverb[29] = 1;
     reverb[30] = reverb[31] = 0x7fff;
+)
+
+CESTER_BEFORE_EACH(voice_turns_tests, testname, testindex,
+    s_timeouts = 0;
 )
 
 CESTER_MAYBE_TEST(reverbSendOneVoiceAfterTheOther, voice_turns_tests,
@@ -272,6 +284,11 @@ CESTER_MAYBE_TEST(muteAfterTheLastVoice, voice_turns_tests,
     turns(MUTE, 0, 23, at);
     turns(EON, 0, 23, voices);
     ramsyscall_printf("mute at %d and %d, voices 0 and 23 at %d and %d\n", at[0], at[1], voices[0], voices[1]);
+    cester_assert_int_eq(0, s_timeouts);
+    cester_assert_int_ge(at[0], 0);
+    cester_assert_int_ge(at[1], 0);
+    cester_assert_int_ge(voices[0], 0);
+    cester_assert_int_ge(voices[1], 0);
     cester_assert_int_ge(at[0], voices[0] + 68);
     cester_assert_int_le(at[0], voices[0] + 78);
     cester_assert_int_ge(at[1], voices[0] + 68);
@@ -287,6 +304,9 @@ CESTER_MAYBE_TEST(levelsAreHeardASampleLater, voice_turns_tests,
     record(VOLUME, 1, 12, 78, volume);
     record(ADSR, 1, 12, 78, adsr);
     ramsyscall_printf("send %d %d, volume %d %d, adsr %d %d\n", send[0], send[1], volume[0], volume[1], adsr[0], adsr[1]);
+    cester_assert_int_eq(0, s_timeouts);
+    cester_assert_int_ge(send[0], 0);
+    cester_assert_int_ge(send[1], 0);
     cester_assert_int_eq(volume[0], send[0] + 1);
     cester_assert_int_eq(volume[1], send[1] + 1);
     cester_assert_int_eq(adsr[0], send[0] + 1);
@@ -332,6 +352,7 @@ CESTER_MAYBE_TEST(keyOnWhileOffUntilTheTurn, voice_turns_tests,
     ramsyscall_printf("voices 0, 12 and 23 until %d, %d and %d\n", at[0], at[1], at[2]);
     // Key-ons are looked at in every other sample, which one of the two is not the same in every run.
     const int late = at[0] >= 232 ? 96 : 0;
+    cester_assert_int_eq(0, s_timeouts);
     cester_assert_int_ge(at[0], late + 180);
     cester_assert_int_le(at[0], late + 194);
     cester_assert_int_ge(at[1], at[0] + 36 - 5);
@@ -366,6 +387,7 @@ CESTER_MAYBE_TEST(currentVolumeFollowsAtTheTurn, voice_turns_tests,
         at[i] = high;
     }
     ramsyscall_printf("voices 0, 1 and 23 at %d, %d and %d, main volume at %d\n", at[0], at[1], at[2], at[3]);
+    cester_assert_int_eq(0, s_timeouts);
     cester_assert_int_ge(at[0], 86);
     cester_assert_int_le(at[0], 102);
     cester_assert_int_ge(at[1], at[0] - 2);
@@ -399,6 +421,7 @@ CESTER_MAYBE_TEST(sweepGoesOnFromTheLevelBefore, voice_turns_tests,
         *volume = 0;
     }
     ramsyscall_printf("%d of 24 from the level before, %d of 24 from 0 a sample later\n", before, written);
+    cester_assert_int_eq(0, s_timeouts);
     cester_assert_int_ge(before, 21);
     cester_assert_int_eq(written, 24);
 )

@@ -52,12 +52,10 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define SAMPLE 0x2000u
 #define ONE_SHOT 0x2020u
-#define ENVX(voice) (*(volatile uint16_t *)(0x1f801c0c + (voice) * 16))
-#define VOLX_LEFT(voice) (*(volatile uint16_t *)(0x1f801e00 + (voice) * 4))
-#define CLOCK (*(volatile uint16_t *)0x1f801120)
 #define RUNS 32
 
 // clang-format off
@@ -91,6 +89,8 @@ static int rises(int voice) {
 )
 
 CESTER_BEFORE_ALL(spu_key_timing,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
     DPCR |= 0x000b0000;
     *(volatile uint32_t *)0x1f801124 = 0x0200;
     SPU_CTRL = 0xc000;
@@ -274,7 +274,9 @@ CESTER_TEST(the_slowest_exponential_rises_overflow, spu_key_timing,
         ramsyscall_printf("OBS spu-key-timing rate %x: envelope +%d, sweep +%d\n", rates[i], envelope[i], sweep[i]);
     }
     // 20 steps of 7 and of 4 at shift 30, 10 of 7 at 31, and at most one at 29.
+    cester_assert_int_ge(envelope[0], 0);
     cester_assert_int_le(envelope[0], 7);
+    cester_assert_int_ge(sweep[0], 0);
     cester_assert_int_le(sweep[0], 7);
     cester_assert_int_ge(envelope[1], 19 * 7);
     cester_assert_int_le(envelope[1], 23 * 7);

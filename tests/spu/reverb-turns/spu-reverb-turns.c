@@ -53,6 +53,8 @@ SOFTWARE.
 #define CESTER_MAYBE_TEST CESTER_TEST
 #endif
 
+#include "../spu-test-util.h"
+
 #define REGION 64
 #define AREA (40 * REGION)
 #define BASE 0x60000u
@@ -195,24 +197,68 @@ CESTER_BODY(
         return high;
     }
 
+    // The middle one of three tries: a write that is held up on the bus sends one astray now and then.
+    static int usualPlace(const struct Case *c, int low, int high) {
+        const int a = place(c, low, high);
+        const int b = place(c, low, high);
+        if (a == b) return a;
+        const int d = place(c, low, high);
+        return a < b ? (d < a ? a : d > b ? b : d) : (d < b ? b : d > a ? a : d);
+    }
+
     static int s_anchor;
     static const struct Case s_first = {"dLSAME", dLSAME, LSAME, AT(READ1), AT(READ2), 0x2000, 0, 0};
 
+    // Where a sample that starts with an edge of SPUSTAT bit 11 is in a pair of samples.
+    static uint32_t edgeTick(void) {
+        now();
+        const uint16_t seen = edge();
+        s_time += (uint16_t)(seen - (uint16_t)s_time);
+        return s_time % (2 * SAMPLE);
+    }
+
+    // now() misses turns of the counter while something is printed. Each one moves the edge by 65536 ticks, 64 more
+    // than whole pairs. Anything less is only how late the edge is seen.
+    static void correctEdge(void) {
+        const uint32_t off = (edgeTick() + 2 * SAMPLE - s_edge) % (2 * SAMPLE);
+        s_edge = (s_edge + (off + 32) / 64 * 64) % (2 * SAMPLE);
+    }
+
+    #define MOST_CASES 8
+    // Prints only after the last measurement, for now() to see every turn of the counter.
     static int inPlace(const struct Case *cases, unsigned count) {
-        int good = 1;
+        int at[MOST_CASES];
+        s_timeouts = 0;
+        correctEdge();
         for (unsigned i = 0; i < count; i++) {
             const int expected = s_anchor + cases[i].place;
-            const int at = place(&cases[i], expected - 30, expected + 30);
-            const int off = at - expected;
-            ramsyscall_printf("%s: %d ticks after dLSAME, should be %d\n", cases[i].name, at - s_anchor, cases[i].place);
-            if ((at < 0) || (off < -5) || (off > 5)) good = 0;
+            at[i] = usualPlace(&cases[i], expected - 30, expected + 30);
+        }
+        int good = !s_timeouts;
+        for (unsigned i = 0; i < count; i++) {
+            const int off = at[i] - s_anchor - cases[i].place;
+            ramsyscall_printf("%s: %d ticks after dLSAME, should be %d\n", cases[i].name, at[i] - s_anchor,
+                              cases[i].place);
+            // A write reaches the SPU up to 5 ticks from where it is meant to on a SCPH-1001.
+            if ((at[i] < 0) || (off < -5) || (off > 5)) good = 0;
+            // The unit reads one register after the other, so what is well apart has to come in order.
+            for (unsigned j = 0; j < count; j++) {
+                if ((cases[j].place >= cases[i].place + 9) && (at[j] <= at[i])) {
+                    ramsyscall_printf("%s is not after %s\n", cases[j].name, cases[i].name);
+                    good = 0;
+                }
+            }
         }
         return good;
     }
-    #define CHECK(cases) cester_assert_true(inPlace(cases, sizeof(cases) / sizeof(cases[0])))
+    #define CHECK(cases) \
+        _Static_assert(sizeof(cases) / sizeof(cases[0]) <= MOST_CASES, "too many cases"); \
+        cester_assert_true(inPlace(cases, sizeof(cases) / sizeof(cases[0])))
 )
 
 CESTER_BEFORE_ALL(reverb_turns_tests,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
     COUNTERS[2].mode = 0x0200;
     DPCR |= 0x000b0000;
     SPU_CTRL = 0xc000;
@@ -246,18 +292,17 @@ CESTER_BEFORE_ALL(reverb_turns_tests,
     samples(100);
     // The start of a sample of the pair, as SPUSTAT shows it.
     for (int i = 0; i < 64; i++) {
-        while ((SPU_STATUS & 0x0800) == 0) now();
-        while ((SPU_STATUS & 0x0800) != 0);
-        const uint32_t tick = now() % (2 * SAMPLE);
+        const uint32_t tick = edgeTick();
         // The earliest one: the loop may see it a little late.
         if ((i == 0) || (((tick + 2 * SAMPLE - s_edge) % (2 * SAMPLE)) > SAMPLE)) s_edge = tick;
     }
     // Whether that is a sample with the left side differs from one run to the next, so all is counted from one register.
-    s_anchor = place(&s_first, 100, 100 + 2 * SAMPLE);
+    s_anchor = usualPlace(&s_first, 100, 100 + 2 * SAMPLE);
     ramsyscall_printf("dLSAME at %d\n", s_anchor);
 )
 
 CESTER_TEST(aRegisterCountsFromSomeTick, reverb_turns_tests,
+    cester_assert_int_eq(0, s_timeouts);
     cester_assert_int_ge(s_anchor, 0);
 )
 

@@ -49,16 +49,11 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define SAMPLE 0x2000u
 #define CAPTURE_VOICE_1 0x0800u
 #define CAPTURE_SIZE 512
-
-#define LINE (*(volatile uint16_t *)0x1f801110)
-#define ENVX(voice) (*(volatile uint16_t *)(0x1f801c0c + (voice) * 16))
-#define VOLX_LEFT(voice) (*(volatile uint16_t *)(0x1f801e00 + (voice) * 4))
-#define MAIN_VOLX_LEFT (*(volatile uint16_t *)0x1f801db8)
-#define CLOCK (*(volatile uint16_t *)0x1f801120)
 
 // Linear increase, a step every 64 samples.
 #define SWEEP (0x8000 | (0x11 << 2))
@@ -68,12 +63,6 @@ SOFTWARE.
 CESTER_BODY(
 static uint16_t s_block[32] __attribute__((aligned(4)));
 static int16_t s_capture[CAPTURE_SIZE] __attribute__((aligned(4)));
-
-static void restartLines(void) { *(volatile uint32_t *)0x1f801114 = 0x0100; }
-static void lines(unsigned count) {
-    restartLines();
-    while (LINE < count);
-}
 
 // Voice 1 holds a level of about 4000h.
 static void setup(uint16_t adsrHi) {
@@ -115,17 +104,8 @@ static void writeEnvx(uint16_t level) {
 // The level voice 1 is heard at, from its capture buffer.
 static int heard(void) {
     lines(200);
-    SPU_RAM_DTA = CAPTURE_VOICE_1 >> 3;
-    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != (CAPTURE_VOICE_1 >> 3); i++);
-    SPU_CTRL = 0xc030;
-    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)s_capture & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = ((sizeof(s_capture) >> 6) << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x100000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
-    SPU_CTRL = 0xc000;
-    return ((volatile int16_t *)s_capture)[CAPTURE_SIZE / 2];
+    spu_dma_read(CAPTURE_VOICE_1, s_capture, sizeof(s_capture));
+    return s_capture[CAPTURE_SIZE / 2];
 }
 )
 
@@ -177,6 +157,7 @@ CESTER_TEST(an_ended_voice_comes_back, spu_envx_write,
 
 CESTER_TEST(a_killed_voice_does_not_come_back, spu_envx_write,
     setup(0x1fcc);
+    const int playsFirst = ENVX(1);
     SPU_CTRL = 0x4000;
     lines(3);
     SPU_CTRL = 0xc000;
@@ -189,11 +170,17 @@ CESTER_TEST(a_killed_voice_does_not_come_back, spu_envx_write,
     spu_dma_write(SAMPLE + 0x100, s_block, sizeof(s_block));
     SPU_VOICES[1].sampleStartAddr = (SAMPLE + 0x100) >> 3;
     SPU_KEY_ON_LOW = 2;
-    lines(100);
+    // The sample is 28 long, 10 lines, and starts within 3.
+    lines(6);
+    const int playsAgain = ENVX(1);
+    lines(94);
     writeEnvx(0x6000);
     lines(3);
     const int ended = ENVX(1);
-    ramsyscall_printf("OBS spu-envx-write killed: switched off %x, end block %x\n", switchedOff, ended);
+    ramsyscall_printf("OBS spu-envx-write killed: from %x, switched off %x, from %x, end block %x\n", playsFirst,
+                      switchedOff, playsAgain, ended);
+    cester_assert_int_ne(0, playsFirst);
+    cester_assert_int_ne(0, playsAgain);
     cester_assert_int_eq(0, switchedOff);
     cester_assert_int_eq(0, ended);
 )
@@ -228,7 +215,7 @@ CESTER_TEST(sweeps_step_together, spu_envx_write,
             int distance = at[i] - at[0];
             if (distance > 3072) distance -= 6144;
             if (distance < -3072) distance += 6144;
-            if (at[i] < 0 || distance > 150 || distance < -150) apart++;
+            if (at[0] < 0 || at[i] < 0 || distance > 150 || distance < -150) apart++;
         }
     }
     cester_assert_int_eq(0, apart);

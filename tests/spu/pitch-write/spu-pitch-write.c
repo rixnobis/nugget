@@ -43,8 +43,8 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
-#define SPU_ENDX_LOW (*(volatile uint16_t *)0x1f801d9c)
 #define SAMPLE 0x20000u
 #define SAMPLE_BLOCKS 16
 
@@ -56,15 +56,9 @@ CESTER_BODY(
     // In units of 8 cycles, 96 of them to a sample.
     static void until(uint16_t origin, unsigned ticks) { while ((uint16_t)(now() - origin) < ticks); }
     static void samples(unsigned n) { while (n--) until(now(), 96); }
-    // The first thing a sample does is to put SPUSTAT together.
-    static uint16_t edge() {
-        while ((SPU_STATUS & 0x0800) == 0);
-        while ((SPU_STATUS & 0x0800) != 0);
-        return now();
-    }
 
     // Both voices start together at a pitch of almost 4 and are set to 1 `ticks` into a sample. How many
-    // ticks later than voice 1 voice 15 comes to the end of the sample.
+    // ticks later than voice 1 voice 15 comes to the end of the sample, or -9999 when something does not happen.
     static int endsLater(unsigned ticks) {
         static const uint8_t voices[2] = {1, 15};
         for (int i = 0; i < 2; i++) {
@@ -75,6 +69,7 @@ CESTER_BODY(
             v->adsrLo = 0x000f;
             v->adsrHi = 0x1fc0;
         }
+        s_timeouts = 0;
         const uint16_t start = edge();
         until(start, 40);
         SPU_KEY_ON_LOW = 0x8002;
@@ -84,19 +79,21 @@ CESTER_BODY(
         uint16_t end[2] = {0, 0};
         const uint16_t from = now();
         while (((!end[0]) || (!end[1])) && ((uint16_t)(now() - from) < 60000)) {
-            const uint16_t endx = SPU_ENDX_LOW;
+            const uint16_t endx = ENDX_LOW;
             const uint16_t t = (now() - start) | 1;
             if ((!end[0]) && (endx & 0x0002)) end[0] = t;
             if ((!end[1]) && (endx & 0x8000)) end[1] = t;
         }
         SPU_KEY_OFF_LOW = 0x8002;
         samples(16);
-        if ((!end[0]) || (!end[1])) return -9999;
+        if (s_timeouts || (!end[0]) || (!end[1])) return -9999;
         return (int16_t)(end[1] - end[0]);
     }
 )
 
 CESTER_BEFORE_ALL(pitch_write_tests,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
     COUNTERS[2].mode = 0x0200;
     DPCR |= 0x000b0000;
     SPU_CTRL = 0xc000;

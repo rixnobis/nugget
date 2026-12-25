@@ -47,6 +47,7 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define BASE 0xfc00u
 #define TAPE 4096
@@ -58,24 +59,10 @@ CESTER_BODY(
 static int16_t s_tape[TAPE] __attribute__((aligned(4)));
 static uint16_t s_block[32] __attribute__((aligned(4)));
 
-static void lines(unsigned count) {
-    *(volatile uint32_t *)0x1f801114 = 0x0100;
-    while (*(volatile uint16_t *)0x1f801110 < count);
-}
-
 static void readTape(void) {
     SPU_CTRL = 0xc000;
     lines(20);
-    SPU_RAM_DTA = BASE;
-    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != BASE; i++);
-    SPU_CTRL = 0xc030;
-    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)s_tape & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = ((sizeof(s_tape) >> 6) << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x100000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
-    SPU_CTRL = 0xc000;
+    spu_dma_read(BASE << 3, s_tape, sizeof(s_tape));
 }
 
 // Silent, with an erased tape running.

@@ -44,24 +44,16 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define SAMPLE 0x2000u
 #define PARKED 0x3000u
 #define BLOCKS 8
 
-#define LINE (*(volatile uint16_t *)0x1f801110)
-#define SPU_IRQA (*(volatile uint16_t *)0x1f801da4)
-
 // clang-format off
 
 CESTER_BODY(
 static uint8_t s_blocks[BLOCKS * 16] __attribute__((aligned(4)));
-
-static void restartLines(void) { *(volatile uint32_t *)0x1f801114 = 0x0100; }
-static void lines(unsigned count) {
-    restartLines();
-    while (LINE < count);
-}
 
 static void setup(void) {
     DPCR |= 0x000b0000;
@@ -71,26 +63,12 @@ static void setup(void) {
     SPU_PITCH_MOD_LOW = 0;
     SPU_PITCH_MOD_HIGH = 0;
     SPU_RAM_DTC = 4;
-    for (int i = 0; i < 32; i++) ((volatile uint16_t *)SPU_REVERB)[i] = 0;
-    SPU_REVERB_ADDR = 0xffff;
+    spu_park_reverb();
     for (int i = 0; i < BLOCKS * 16; i++) s_blocks[i] = (i & 15) > 1 ? 0x44 : 0;
     s_blocks[1] = 4;
     s_blocks[(BLOCKS - 1) * 16 + 1] = 3;
     spu_dma_write(SAMPLE, s_blocks, sizeof(s_blocks));
-    spu_dma_write(PARKED, s_blocks, sizeof(s_blocks));
-    // Silent voices raise IRQ9 as well: all of them wait in another sample.
-    for (int i = 0; i < 24; i++) {
-        SPU_VOICES[i].adsrLo = 0;
-        SPU_VOICES[i].adsrHi = 0;
-        SPU_VOICES[i].sampleRate = 0;
-        SPU_VOICES[i].sampleStartAddr = PARKED >> 3;
-    }
-    SPU_KEY_ON_LOW = 0xffff;
-    SPU_KEY_ON_HIGH = 0xff;
-    lines(10);
-    SPU_KEY_OFF_LOW = 0xffff;
-    SPU_KEY_OFF_HIGH = 0xffff;
-    lines(10);
+    spu_park_voices(PARKED);
 }
 
 // Plays the sample at a pitch of 100h, 16 output samples for each one read, and gives the first
@@ -99,7 +77,7 @@ static void window(uint32_t address, int *first, int *last) {
     SPU_CTRL = 0xc000;
     SPU_VOICES[1].sampleRate = 0x0100;
     SPU_VOICES[1].sampleStartAddr = SAMPLE >> 3;
-    SPU_IRQA = address >> 3;
+    SPU_IRQ_ADDR = address >> 3;
     *first = -1;
     *last = -1;
     lines(2);
@@ -118,6 +96,11 @@ static void window(uint32_t address, int *first, int *last) {
     }
     SPU_CTRL = 0xc000;
 }
+)
+
+CESTER_BEFORE_ALL(spu_irq_position,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
 )
 
 // 16 output samples are 5.7 lines.

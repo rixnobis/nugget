@@ -69,12 +69,7 @@ static uint32_t s_random;
 static int s_silent;  // first silent sample of the ring
 static int s_onset;   // first sample of the new note
 
-static uint8_t nextRandom(void) {
-    s_random ^= s_random << 13;
-    s_random ^= s_random >> 17;
-    s_random ^= s_random << 5;
-    return s_random >> 11;
-}
+static uint8_t nextRandom(void) { return spu_random(&s_random) >> 11; }
 
 static void reset(void) {
     DPCR |= 0x000b0000;

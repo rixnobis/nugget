@@ -47,6 +47,7 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define BASE 0xfc00u
 #define TAPE 4096
@@ -60,24 +61,6 @@ CESTER_BODY(
 static int16_t s_tape[TAPE] __attribute__((aligned(4)));
 static int16_t s_capture[CAPTURE_SIZE] __attribute__((aligned(4)));
 static uint16_t s_block[32] __attribute__((aligned(4)));
-
-static void lines(unsigned count) {
-    *(volatile uint32_t *)0x1f801114 = 0x0100;
-    while (*(volatile uint16_t *)0x1f801110 < count);
-}
-
-static void spuRead(uint32_t address, void *buffer, uint32_t size) {
-    SPU_RAM_DTA = address >> 3;
-    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != (address >> 3); i++);
-    SPU_CTRL = (SPU_CTRL & ~0x30) | 0x30;
-    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)buffer & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = ((size >> 6) << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x100000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
-    SPU_CTRL &= ~0x30;
-}
 
 // Voice 1 plays into an erased, running tape.
 static void setup(unsigned pitch) {
@@ -128,7 +111,7 @@ static void checkGap(const char *name) {
     lines(200);
     SPU_CTRL = 0xc000;
     lines(20);
-    spuRead(BASE << 3, s_tape, sizeof(s_tape));
+    spu_dma_read(BASE << 3, s_tape, sizeof(s_tape));
     while (i < TAPE && s_tape[i] == 0) i++;
     const int full = i + 100 < TAPE ? s_tape[i + 100] : 0;
     while (i < TAPE && s_tape[i] != 0) before++, i++;
@@ -163,7 +146,7 @@ CESTER_TEST(the_capture_buffer_stays_full, spu_mute,
     setup(0x1000);
     SPU_CTRL = 0x8000;
     lines(600);
-    spuRead(CAPTURE_VOICE_1, s_capture, sizeof(s_capture));
+    spu_dma_read(CAPTURE_VOICE_1, s_capture, sizeof(s_capture));
     int low = 0;
     for (int i = 0; i < CAPTURE_SIZE; i++) low += s_capture[i] < 0x1000;
     ramsyscall_printf("OBS spu-mute capture: %d low of %d\n", low, CAPTURE_SIZE);

@@ -120,12 +120,7 @@ static int play(uint16_t pitch) {
     for (int b = 0; b < BLOCKS; b++) {
         s_data[b * 16] = b < MOD_BLOCKS ? 0 : 1;
         s_data[b * 16 + 1] = b == MOD_BLOCKS - 1 || b == BLOCKS - 1 ? 7 : 0;
-        for (int i = 2; i < 16; i++) {
-            random ^= random << 13;
-            random ^= random >> 17;
-            random ^= random << 5;
-            s_data[b * 16 + i] = random >> 11;
-        }
+        for (int i = 2; i < 16; i++) s_data[b * 16 + i] = spu_random(&random) >> 11;
     }
     spu_adpcm_decode(&s_data[MOD_BLOCKS * 16], CARRIER_BLOCKS, 0, 0, s_carrier);
     spu_dma_write(UPLOAD_ADDR, s_data, sizeof(s_data));

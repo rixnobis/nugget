@@ -28,9 +28,7 @@ SOFTWARE.
 
 #include <stdint.h>
 
-#include "common/hardware/dma.h"
-#include "common/hardware/hwregs.h"
-#include "common/hardware/spu.h"
+#include "spu-test-util.h"
 
 static int spu_clamp16(int v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : v; }
 
@@ -120,19 +118,7 @@ static int spu_gauss0(const int16_t *newest) {
 }
 
 // Read half of a capture ring, 256 samples.
-static void spu_read_ring(uint32_t addr, int16_t *dst) {
-    const uint16_t tsa = addr >> 3;
-    SPU_RAM_DTA = tsa;
-    for (int i = 0; i < 0xF01 && SPU_RAM_DTA != tsa; i++);
-    SPU_CTRL = (SPU_CTRL & ~0x0030) | 0x0030;
-    for (int i = 0; i < 0xF01 && (SPU_STATUS & 0x0030) != 0x0030; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)dst & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = (8 << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x100000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000) != 0; i++);
-    SPU_CTRL = SPU_CTRL & ~0x0030;
-}
+static void spu_read_ring(uint32_t addr, int16_t *dst) { spu_dma_read(addr, dst, 512); }
 
 // Wait for the capture writer to be in the given half.
 static int spu_wait_half(int half) {

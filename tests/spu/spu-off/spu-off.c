@@ -24,7 +24,7 @@ SOFTWARE.
 
 */
 
-// SPUCNT bit 15 at 0, the SPU off. Every envelope is 0 from the next sample on, and the voices
+// SPUCNT bit 15 at 0, the SPU off. The envelope of a voice is 0 from its next turn on, and the voices
 // do not come back with the bit. A key-on written while it is 0 restarts the readout and clears
 // ENDX, but is only heard if the bit is back before the key-on takes hold, one to three samples
 // after the write. IRQ9 is acknowledged and does not come, and DMA4 waits. All the rest goes on:
@@ -45,17 +45,15 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define SAMPLE 0x2000u
 #define BLOCKS 64
 #define MIDDLE (SAMPLE + 32 * 16)
+#define PARKED 0x3000u
 #define AREA 0x7c000u
 #define AREA_SIZE 2048
 
-#define LINE (*(volatile uint16_t *)0x1f801110)
-#define ENVX(voice) (*(volatile uint16_t *)(0x1f801c0c + (voice) * 16))
-#define ENDX_LOW (*(volatile uint16_t *)0x1f801d9c)
-#define SPU_IRQA (*(volatile uint16_t *)0x1f801da4)
 #define CAPTURE_MODE (*(volatile uint16_t *)0x1f801dac)
 
 // clang-format off
@@ -63,25 +61,6 @@ SOFTWARE.
 CESTER_BODY(
 static uint8_t s_blocks[BLOCKS * 16] __attribute__((aligned(4)));
 static uint16_t s_area[AREA_SIZE] __attribute__((aligned(4)));
-
-static void restartLines(void) { *(volatile uint32_t *)0x1f801114 = 0x0100; }
-static void lines(unsigned count) {
-    restartLines();
-    while (LINE < count);
-}
-
-static void spuRead(uint32_t address, void *buffer, uint32_t size) {
-    SPU_RAM_DTA = address >> 3;
-    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != (address >> 3); i++);
-    SPU_CTRL = (SPU_CTRL & ~0x30) | 0x30;
-    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)buffer & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = ((size >> 6) << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x100000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
-    SPU_CTRL &= ~0x30;
-}
 
 // Voice 1 plays a loop of 64 blocks, 1792 samples or about 640 lines long.
 static void setup(void) {
@@ -98,15 +77,8 @@ static void setup(void) {
     SPU_REVERB_EN_LOW = 0;
     SPU_REVERB_EN_HIGH = 0;
     SPU_RAM_DTC = 4;
-    for (int i = 0; i < 24; i++) {
-        SPU_VOICES[i].adsrHi = 0;
-        SPU_VOICES[i].sampleRate = 0;
-    }
-    SPU_KEY_OFF_LOW = 0xffff;
-    SPU_KEY_OFF_HIGH = 0xffff;
-    // The reverb unit raises IRQ9 as well: out of the way with it.
-    for (int i = 0; i < 32; i++) ((volatile uint16_t *)SPU_REVERB)[i] = 0;
-    SPU_REVERB_ADDR = 0xffff;
+    spu_park_reverb();
+    spu_park_voices(PARKED);
     for (int i = 0; i < BLOCKS * 16; i++) s_blocks[i] = (i & 15) > 1 ? 0x44 : 0;
     s_blocks[1] = 4;
     s_blocks[(BLOCKS - 1) * 16 + 1] = 3;
@@ -125,7 +97,7 @@ static void setup(void) {
 // Lines from one passage of voice 1 through the middle of its sample to the next, with the SPU
 // off, or on, for 300 lines of it.
 static int roundTrip(uint16_t control, int keyOnAt) {
-    SPU_IRQA = MIDDLE >> 3;
+    SPU_IRQ_ADDR = MIDDLE >> 3;
     SPU_CTRL = 0xc040;
     restartLines();
     while (!(SPU_STATUS & 0x40) && LINE < 2000);
@@ -195,6 +167,9 @@ CESTER_TEST(the_readout_goes_on, spu_off,
     setup();
     const int restarted = roundTrip(0x4000, 200);
     ramsyscall_printf("OBS spu-off readout: %d lines on, %d off, %d with a key-on at 200\n", on, off, restarted);
+    // The loop is about 640 lines long. Without an interrupt it is 3000.
+    cester_assert_int_ge(on, 600);
+    cester_assert_int_le(on, 680);
     cester_assert_int_ge(off, on - 4);
     cester_assert_int_le(off, on + 4);
     cester_assert_int_ge(restarted, 510);
@@ -216,7 +191,7 @@ CESTER_TEST(a_key_on_clears_endx, spu_off,
 
 CESTER_TEST(no_interrupt, spu_off,
     setup();
-    SPU_IRQA = MIDDLE >> 3;
+    SPU_IRQ_ADDR = MIDDLE >> 3;
     SPU_CTRL = 0xc040;
     lines(900);
     const int on = SPU_STATUS & 0x40;
@@ -254,7 +229,7 @@ CESTER_TEST(dma_waits, spu_off,
     SPU_CTRL = 0xc000;
     lines(3);
     for (int i = 0; i < 32; i++) s_area[i] = 0;
-    spuRead(AREA, s_area, 64);
+    spu_dma_read(AREA, s_area, 64);
     int wrong = 0;
     for (int i = 0; i < 32; i++) wrong += ((volatile uint16_t *)s_area)[i] != 0x2200 + i;
     ramsyscall_printf("OBS spu-off dma: busy %x, %d blocks left, then busy %x, %d wrong\n", offBusy, offLeft, onBusy,
@@ -292,7 +267,7 @@ CESTER_TEST(sweeps_capture_and_work_area_go_on, spu_off,
     SPU_CTRL = 0xc000;
     SPU_VOICES[2].volumeLeft = 0;
     lines(3);
-    spuRead(AREA, s_area, sizeof(s_area));
+    spu_dma_read(AREA, s_area, sizeof(s_area));
     int written = 0;
     for (int i = 0; i < AREA_SIZE; i++) written += ((volatile uint16_t *)s_area)[i] != 0x1234;
     ramsyscall_printf("OBS spu-off while off: sweep %x to %x, %d capture halves, %d halfwords of work area\n",

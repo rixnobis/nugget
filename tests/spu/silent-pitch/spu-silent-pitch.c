@@ -46,9 +46,11 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 
 #define LOOP_ADDR 0x1080u
 #define LEVEL_ADDR 0x1100u
+#define PARKED_ADDR 0x3000u
 // One lap of eight blocks at pitch 1000h, in eighths of a CPU clock.
 #define LAP (8 * 28 * 768 / 8)
 
@@ -76,9 +78,13 @@ static unsigned waitIRQ(void) {
     return 0;
 }
 
-static void ack(void) {
+// SPUSTAT follows within a sample. Returns 0 if it does not.
+static int ack(void) {
     SPU_CTRL = 0xc000;
-    while (SPU_STATUS & 0x40);
+    for (int i = 0; i < 10000; i++) {
+        if (!(SPU_STATUS & 0x40)) return 1;
+    }
+    return 0;
 }
 
 // Voice 1 on the loop, keyed off and down to 0. Voice 0 plays a constant.
@@ -91,18 +97,14 @@ static int silence(void) {
     SPU_PITCH_MOD_LOW = 0;
     SPU_NOISE_EN_LOW = 0;
     SPU_REVERB_EN_LOW = 0;
-    // Out of the way: the reverb unit's reads raise the interrupt too.
-    for (int i = 0; i < 32; i++) ((volatile uint16_t *)SPU_REVERB)[i] = 0;
-    SPU_REVERB_ADDR = 0xffff;
-    SPU_KEY_OFF_LOW = 0xffff;
-    SPU_KEY_OFF_HIGH = 0xffff;
+    // No other voice and not the reverb unit may read the loop.
+    spu_park_reverb();
+    spu_park_voices(PARKED_ADDR);
     for (int i = 0; i < 9 * 8; i++) s_blocks[i] = i < 64 ? 0 : 0x4444;
     s_blocks[0] = 0x0600;
     s_blocks[7 * 8] = 0x0300;
     s_blocks[8 * 8] = 0x0700;
     spu_dma_write(LOOP_ADDR, s_blocks, sizeof(s_blocks));
-    // Whatever the other voices were left on, they must not read over the loop.
-    for (int voice = 2; voice < 24; voice++) SPU_VOICES[voice].sampleRate = 0;
     for (int voice = 0; voice < 2; voice++) {
         SPU_VOICES[voice].volumeLeft = 0;
         SPU_VOICES[voice].volumeRight = 0;
@@ -119,13 +121,13 @@ static int silence(void) {
     return SPU_VOICES[1].currentVolume == 0 && SPU_VOICES[0].currentVolume != 0;
 }
 
-// From one interrupt to the next. The first one is thrown away: enabled inside the block
+// From one interrupt to the next, or 0 without one. The first one is thrown away: enabled inside the block
 // that matches, it comes at once.
 static unsigned lap(void) {
     unsigned time = 0;
     restart();
     for (int i = 0; i < 3; i++) {
-        ack();
+        if (!ack()) return 0;
         time = waitIRQ();
         if (!time) return 0;
         restart();
@@ -159,7 +161,7 @@ CESTER_TEST(pitch_0_stops_a_silent_voice, spu_silent_pitch,
     restart();
     while (now() < LAP / 3);
     SPU_VOICES[1].sampleRate = 0;
-    ack();
+    const int acknowledged = ack();
     restart();
     const unsigned stopped = waitIRQ();
     SPU_VOICES[1].sampleRate = 0x1000;
@@ -167,6 +169,7 @@ CESTER_TEST(pitch_0_stops_a_silent_voice, spu_silent_pitch,
     const unsigned resumed = waitIRQ();
     ramsyscall_printf("OBS spu-silent-pitch before %d stopped %d resumed %d\n", before, stopped, resumed);
     cester_assert_int_ne(0, isAbout(before, LAP));
+    cester_assert_int_ne(0, acknowledged);
     cester_assert_int_eq(0, stopped);
     cester_assert_int_ne(0, resumed);
     cester_assert_int_lt(resumed, LAP * 3 / 4);

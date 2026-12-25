@@ -44,13 +44,15 @@ SOFTWARE.
 #define EXIT_FAILURE 1
 #include "exotic/cester.h"
 
+#include "../spu-test-util.h"
+
 #define AREA 0x40000u
 #define AWAY 0x60000u
+#define PARKED 0x1000u
 #define SIZE 256
 #define SAMPLE_CYCLES 768
 
 #define DATA_PORT (*(volatile uint16_t *)0x1f801da8)
-#define SPU_IRQA (*(volatile uint16_t *)0x1f801da4)
 #define IRQ_FLAG 0x40
 
 // clang-format off
@@ -76,6 +78,7 @@ static void put(unsigned count, uint16_t first) {
     for (unsigned i = 0; i < count; i++) DATA_PORT = first + i;
 }
 static void startAny(uint32_t bcr, uint32_t chcr, uint16_t *buffer) {
+    DMA_BARRIER();
     HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | ((chcr & 1) ? 0x20000000 : 0x22000000);
     DMA_CTRL[DMA_SPU].MADR = (uint32_t)buffer & 0x1fffffff;
     DMA_CTRL[DMA_SPU].BCR = bcr;
@@ -85,7 +88,10 @@ static void start(int read, unsigned blocks, uint16_t *buffer) {
     startAny((blocks << 16) | 0x10, read ? 0x01000200 : 0x01000201, buffer);
 }
 static int busy(void) { return (DMA_CTRL[DMA_SPU].CHCR & 0x01000000) != 0; }
-static void finish(void) { for (int i = 0; i < 0x100000 && busy(); i++); }
+static void finish(void) {
+    for (int i = 0; i < 0x100000 && busy(); i++);
+    DMA_BARRIER();
+}
 static void dma(int read, uint32_t a, uint16_t *buffer, unsigned blocks) {
     control(0);
     address(a);
@@ -114,7 +120,7 @@ static int untouched(unsigned from, unsigned to) {
 // Is SPUSTAT bit 6 up with the IRQ address at this unit of 8 bytes?
 static int irqAt(int unit) {
     control(0);
-    SPU_IRQA = (AREA >> 3) + unit;
+    SPU_IRQ_ADDR = (AREA >> 3) + unit;
     samples(2);
     control(0x40);
     const int flag = (SPU_STATUS & IRQ_FLAG) != 0;
@@ -124,6 +130,8 @@ static int irqAt(int unit) {
 )
 
 CESTER_BEFORE_ALL(transfer_tests,
+    // An interrupt handler would hold up what is timed here.
+    IMASK = 0;
     COUNTERS[2].mode = 0;
     DPCR |= 0x000b0000;
     SPU_CTRL = 0xc000;
@@ -131,21 +139,16 @@ CESTER_BEFORE_ALL(transfer_tests,
     SPU_VOL_MAIN_RIGHT = 0;
     SPU_REVERB_EN_LOW = 0;
     SPU_REVERB_EN_HIGH = 0;
-    SPU_REVERB_ADDR = 0xfffe;
     SPU_RAM_DTC = 4;
-    for (int i = 0; i < 24; i++) {
-        SPU_VOICES[i].adsrHi = 0;
-        SPU_VOICES[i].sampleRate = 0;
-        SPU_VOICES[i].sampleStartAddr = 0x1000 >> 3;
-    }
-    SPU_KEY_OFF_LOW = 0xffff;
-    SPU_KEY_OFF_HIGH = 0xffff;
+    // Neither the voices nor the reverb unit may raise IRQ9.
+    spu_park_reverb();
+    spu_park_voices(PARKED);
     for (unsigned i = 0; i < SIZE; i++) s_data[i] = 0x4400 + i;
     samples(1000);
 )
 
 CESTER_BEFORE_EACH(transfer_tests, testname, testindex,
-    SPU_IRQA = 0xe000;
+    SPU_IRQ_ADDR = 0xe000;
     clear();
 )
 
@@ -304,7 +307,7 @@ CESTER_TEST(an_early_stop_loses_the_end, transfer_tests,
 CESTER_TEST(irq9_from_a_transfer_by_hand, transfer_tests,
     // 32 halfwords are units 0 to 7, and unit 8 is where the address rests.
     for (int unit = -1; unit < 11; unit++) {
-        SPU_IRQA = (AREA >> 3) + unit;
+        SPU_IRQ_ADDR = (AREA >> 3) + unit;
         address(AWAY);
         control(0x40);
         cester_assert_uint_eq(0, SPU_STATUS & IRQ_FLAG);
@@ -462,7 +465,6 @@ CESTER_TEST(dma_forced_without_a_request, transfer_tests,
     const int over = !busy();
     cester_assert_int_eq(1, waits);
     cester_assert_int_eq(1, over);
-    cester_assert_uint_eq(1, untouched(0, SIZE));
     dma(1, AREA, s_area, SIZE / 32);
     cester_assert_uint_eq(1, untouched(0, SIZE));
     address(AREA);

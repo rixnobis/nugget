@@ -48,6 +48,7 @@ SOFTWARE.
 #include "exotic/cester.h"
 
 #include "../spu-dma-write.h"
+#include "../spu-test-util.h"
 #include "../spu-voice-model.h"
 
 // 32 regions, up to the end of RAM.
@@ -88,31 +89,10 @@ static int16_t s_samples[SAMPLES + 4];
 static int16_t s_input[SAMPLES + 40];
 static uint32_t s_random;
 
-static uint32_t random32(void) {
-    s_random ^= s_random << 13;
-    s_random ^= s_random >> 17;
-    s_random ^= s_random << 5;
-    return s_random;
-}
-
-static void lines(unsigned count) {
-    *(volatile uint32_t *)0x1f801114 = 0x0100;
-    while (*(volatile uint16_t *)0x1f801110 < count);
-}
-
 static void readArea(void) {
     SPU_CTRL = 0xc000;
     lines(20);
-    SPU_RAM_DTA = BASE >> 3;
-    for (int i = 0; i < 0xf01 && SPU_RAM_DTA != BASE >> 3; i++);
-    SPU_CTRL = 0xc030;
-    for (int i = 0; i < 0xf01 && (SPU_STATUS & 0x30) != 0x30; i++);
-    HW_U32(0x1f801014) = (HW_U32(0x1f801014) & 0xf0ffffff) | 0x22000000;
-    DMA_CTRL[DMA_SPU].MADR = (uint32_t)s_area & 0x1fffffff;
-    DMA_CTRL[DMA_SPU].BCR = ((sizeof(s_area) >> 6) << 16) | 0x10;
-    DMA_CTRL[DMA_SPU].CHCR = 0x01000200;
-    for (int i = 0; i < 0x1000000 && (DMA_CTRL[DMA_SPU].CHCR & 0x01000000); i++);
-    SPU_CTRL = 0xc000;
+    spu_dma_read(BASE, s_area, sizeof(s_area));
 }
 
 static void quiet(void) {
@@ -138,7 +118,7 @@ static void quiet(void) {
 static void run(const struct Coefficients *c, uint16_t inLeft, uint16_t inRight, int noiseShift) {
     volatile uint16_t *r = (volatile uint16_t *)SPU_REVERB;
     s_random = 0x12345678;
-    for (int i = 0; i < AREA; i++) s_area[i] = noiseShift == 16 ? 0 : (int16_t)(random32() >> 16) >> noiseShift;
+    for (int i = 0; i < AREA; i++) s_area[i] = noiseShift == 16 ? 0 : (int16_t)(spu_random(&s_random) >> 16) >> noiseShift;
     spu_dma_write(BASE, s_area, sizeof(s_area));
     r[0] = s_apf1Back / 4;
     r[1] = s_apf2Back / 4;
@@ -231,7 +211,7 @@ static int input(const char *name, int voices, const uint16_t *volumes, uint16_t
     for (int b = 0; b < BLOCKS; b++) {
         s_blocks[b * 16] = 0;
         s_blocks[b * 16 + 1] = b == 0 ? 6 : b == BLOCKS - 1 ? 3 : 0;
-        for (int i = 2; i < 16; i++) s_blocks[b * 16 + i] = random32() >> 11;
+        for (int i = 2; i < 16; i++) s_blocks[b * 16 + i] = spu_random(&s_random) >> 11;
     }
     spu_dma_write(0x1080, s_blocks, sizeof(s_blocks));
     spu_adpcm_decode(s_blocks, BLOCKS, 0, 0, s_samples + 4);

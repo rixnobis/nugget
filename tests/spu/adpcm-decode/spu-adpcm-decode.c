@@ -63,12 +63,7 @@ static int16_t s_capture[512] __attribute__((aligned(4)));
 static int16_t s_decoded[SAMPLES];
 static uint32_t s_random;
 
-static uint8_t nextRandom(void) {
-    s_random ^= s_random << 13;
-    s_random ^= s_random >> 17;
-    s_random ^= s_random << 5;
-    return s_random >> 11;
-}
+static uint8_t nextRandom(void) { return spu_random(&s_random) >> 11; }
 
 static int expected(int n, int envelope) { return spu_gauss0(&s_decoded[n]) * envelope >> 15; }
 
