@@ -32,11 +32,20 @@ jobs:
       - name: Same-basename sources
         run: tools/build-checks/same-basename/check.sh
 
+      - name: Target in a directory of its own
+        run: tools/build-checks/target-dir/check.sh
+
+      - name: Bit fields with the same span twice
+        run: tools/build-checks/bitfield-spans/check.sh
+
       - name: Critical sections keep their memory accesses
         run: tools/build-checks/critical-section/check.sh
 
       - name: No GTE command in a delay slot
         run: tools/build-checks/cop2-delay-slot/check.sh
+
+      - name: Allocator against a model, on the host
+        run: tools/build-checks/alloc/check.sh
 
       - name: Link settings
         run: tools/build-checks/link-settings/check.sh
