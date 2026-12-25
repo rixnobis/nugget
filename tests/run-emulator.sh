@@ -119,6 +119,7 @@ TESTS=(
     "spu-sweep-steps;spu/sweep-steps/spu-sweep-steps;interpreter dynarec;$CESTER;"
     "spu-pitch-write;spu/pitch-write/spu-pitch-write;interpreter dynarec;$CESTER;"
     "spu-voice-turns;spu/voice-turns/spu-voice-turns;interpreter dynarec;$CESTER;"
+    "spu-reverb-turns;spu/reverb-turns/spu-reverb-turns;interpreter dynarec;$CESTER;"
     "spu-volsweep;spu/volsweep/spu-volsweep;interpreter;^SPUVOLSWEEP: PASS \(0 failures\);"
     "spu-irqrefire;spu/irqrefire/spu-irqrefire;interpreter;^SPUIRQREFIRE: PASS \(0 failures\);"
     "cop0-write-keeps-registers;cpu/cop0-write-keeps-registers/cop0-write-keeps-registers;interpreter;$CESTER;"
