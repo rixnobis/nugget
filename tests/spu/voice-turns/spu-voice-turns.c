@@ -26,7 +26,8 @@ SOFTWARE.
 
 // In every sample the SPU goes through the voices one after the other, voice 0 first, 24 cycles each, and a
 // voice takes its registers when its turn comes. So a write in the middle of that counts in this sample for the
-// voices still to come, and in the next one for the others. SPUCNT bit 14 is taken once, after the last voice.
+// voices still to come, and in the next one for the others. SPUCNT bit 15 is looked at in every voice's turn too, bit 14
+// once, after the last voice.
 //
 // One voice plays a level on the left, another one on the right, both into the reverb unit only, whose work area
 // then holds the unit's input like a tape. A step from one level to another in the input is on the tape at
@@ -65,7 +66,7 @@ SOFTWARE.
 // clang-format off
 
 CESTER_BODY(
-    enum Write { EON, VOLUME, ADSR, MUTE, PITCH };
+    enum Write { EON, VOLUME, ADSR, MUTE, PITCH, OFF };
     static int16_t s_tape[2][TAPE_LENGTH] __attribute__((aligned(4)));
     static uint16_t s_blocks[64] __attribute__((aligned(4)));
     static uint16_t now() { return (uint16_t)COUNTERS[2].value; }
@@ -148,6 +149,7 @@ CESTER_BODY(
             case VOLUME: l[0] = 0x3fff; r[1] = 0x3fff; break;
             case ADSR: l[5] = 0x4000; r[5] = 0x4000; break;
             case MUTE: SPU_CTRL = 0x8080; break;
+            case OFF: SPU_CTRL = 0x4080; break;
             case PITCH: l[2] = 0; r[2] = 0; break;
         }
         until(start, 96 * 680);
@@ -289,4 +291,114 @@ CESTER_MAYBE_TEST(levelsAreHeardASampleLater, voice_turns_tests,
     cester_assert_int_eq(volume[1], send[1] + 1);
     cester_assert_int_eq(adsr[0], send[0] + 1);
     cester_assert_int_eq(adsr[1], send[1] + 1);
+)
+
+// SPUCNT bit 15 at 0 stops a voice when its turn comes.
+CESTER_MAYBE_TEST(theSpuGoesOffOneVoiceAfterTheOther, voice_turns_tests,
+    cester_assert_true(inOrder(OFF));
+)
+
+// A key-on from while the SPU is off is heard if bit 15 is back by the voice's turn, in the second or third sample after it.
+CESTER_MAYBE_TEST(keyOnWhileOffUntilTheTurn, voice_turns_tests,
+    static const uint8_t voices[3] = {0, 12, 23};
+    int at[3];
+    for (int i = 0; i < 3; i++) {
+        const uint32_t bit = 1 << voices[i];
+        SPU_VOICES[voices[i]].sampleStartAddr = LEVEL >> 3;
+        SPU_VOICES[voices[i]].sampleRate = 0x1000;
+        SPU_VOICES[voices[i]].adsrLo = 0x000f;
+        SPU_VOICES[voices[i]].adsrHi = 0x1fc0;
+        int low = 0;
+        int high = 96 * 4;
+        while (high - low > 1) {
+            const int middle = (low + high) / 2;
+            const uint16_t start = edge();
+            until(start, 96 * 10);
+            SPU_CTRL = 0x4000;
+            until(start, 96 * 20 + 48);
+            SPU_KEY_ON_LOW = bit;
+            SPU_KEY_ON_HIGH = bit >> 16;
+            until(start, 96 * 20 + 60 + middle);
+            SPU_CTRL = 0xc000;
+            until(start, 96 * 60);
+            if (SPU_VOICES[voices[i]].currentVolume != 0) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        at[i] = high + 60;
+    }
+    ramsyscall_printf("voices 0, 12 and 23 until %d, %d and %d\n", at[0], at[1], at[2]);
+    // Key-ons are looked at in every other sample, which one of the two is not the same in every run.
+    const int late = at[0] >= 232 ? 96 : 0;
+    cester_assert_int_ge(at[0], late + 180);
+    cester_assert_int_le(at[0], late + 194);
+    cester_assert_int_ge(at[1], at[0] + 36 - 5);
+    cester_assert_int_le(at[1], at[0] + 36 + 5);
+    cester_assert_int_ge(at[2], at[0] + 69 - 5);
+    cester_assert_int_le(at[2], at[0] + 69 + 5);
+)
+
+// The current volume has a fixed level from the voice's turn on, or for main volume from after the reverb unit.
+CESTER_MAYBE_TEST(currentVolumeFollowsAtTheTurn, voice_turns_tests,
+    static const uint8_t voices[3] = {0, 1, 23};
+    int at[4];
+    for (int i = 0; i < 4; i++) {
+        volatile uint16_t *volume = i == 3 ? &SPU_VOL_MAIN_LEFT : (volatile uint16_t *)&SPU_VOICES[voices[i]];
+        volatile uint16_t *current = (volatile uint16_t *)(i == 3 ? 0x1f801db8 : 0x1f801e00 + voices[i] * 4);
+        int low = 20;
+        int high = 20 + 110;
+        while (high - low > 1) {
+            const int middle = (low + high) / 2;
+            *volume = 0;
+            const uint16_t start = edge();
+            until(start, 96 * 10 + 20);
+            *volume = 0x1234;
+            until(start, 96 * 10 + middle);
+            if (*current != 0) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        *volume = 0;
+        at[i] = high;
+    }
+    ramsyscall_printf("voices 0, 1 and 23 at %d, %d and %d, main volume at %d\n", at[0], at[1], at[2], at[3]);
+    cester_assert_int_ge(at[0], 86);
+    cester_assert_int_le(at[0], 102);
+    cester_assert_int_ge(at[1], at[0] - 2);
+    cester_assert_int_le(at[1], at[0] + 8);
+    cester_assert_int_ge(at[2], at[0] - 27 - 5);
+    cester_assert_int_le(at[2], at[0] - 27 + 5);
+    cester_assert_int_ge(at[3], at[2] + 14);
+    cester_assert_int_le(at[3], at[2] + 30);
+)
+
+// So a sweep written right after a fixed level goes on from the level before, unless the turn is between the two.
+CESTER_MAYBE_TEST(sweepGoesOnFromTheLevelBefore, voice_turns_tests,
+    int before = 0;
+    int written = 0;
+    for (int i = 0; i < 24; i++) {
+        volatile uint16_t *volume = i & 1 ? &SPU_VOL_MAIN_LEFT : &SPU_VOICES[12].volumeLeft;
+        volatile uint16_t *current = (volatile uint16_t *)(i & 1 ? 0x1f801db8 : 0x1f801e30);
+        for (int apart = 0; apart < 2; apart++) {
+            *volume = 0x1000;
+            const uint16_t start = edge();
+            until(start, 96 * 10 + i * 4);
+            *volume = 0;
+            if (apart) until(start, 96 * 11 + i * 4 + 8);
+            // Up by 7 in every sample.
+            *volume = 0x802c;
+            until(start, 96 * 20 + 48);
+            const unsigned level = *current;
+            if (!apart && (level > 0x2000) && (level < 0x2100)) before++;
+            if (apart && (level < 0x100)) written++;
+        }
+        *volume = 0;
+    }
+    ramsyscall_printf("%d of 24 from the level before, %d of 24 from 0 a sample later\n", before, written);
+    cester_assert_int_ge(before, 21);
+    cester_assert_int_eq(written, 24);
 )
