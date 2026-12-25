@@ -36,6 +36,7 @@ SOFTWARE.
 
 #include <stdint.h>
 
+#include "../spu-dma-write.h"
 #include "common/hardware/dma.h"
 #include "common/hardware/hwregs.h"
 #include "common/hardware/spu.h"
@@ -48,7 +49,6 @@ SOFTWARE.
 #define EXIT_FAILURE 1
 #include "exotic/cester.h"
 
-#include "../spu-dma-write.h"
 #include "../spu-voice-model.h"
 
 #define UPLOAD_ADDR 0x1080u

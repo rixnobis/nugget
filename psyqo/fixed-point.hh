@@ -107,12 +107,24 @@ constexpr int32_t dDiv(int32_t a, int32_t b, unsigned scale) {
  * which is not a power of 2 will produce slower codegen. This is
  * used for the external representation of the fixed point number.
  */
-template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned Scale = 1 << precisionBits>
+template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned Scale = (1u << precisionBits)>
     requires((precisionBits > 0) && (precisionBits < 32) && ((sizeof(T) == 4) || (sizeof(T) == 2) || sizeof(T) == 1))
 class FixedPoint {
     using signedUpType = std::conditional<sizeof(T) == 4, int64_t, int32_t>::type;
     using unsignedUpType = std::conditional<sizeof(T) == 4, uint64_t, uint32_t>::type;
     using upType = std::conditional<std::is_signed<T>::value, signedUpType, unsignedUpType>::type;
+
+    // The raw value divided by a positive number, rounded to nearest, halves away
+    // from zero. The magnitude is divided as unsigned, so that nothing wraps, and
+    // so that a power of two is only a shift.
+    [[gnu::always_inline]] constexpr auto roundedDivide(uint32_t divisor, uint32_t half) const {
+        if constexpr (std::is_signed<T>::value) {
+            if (value < 0) return int32_t(0u - ((0u - uint32_t(value)) + half) / divisor);
+            return int32_t((uint32_t(value) + half) / divisor);
+        } else {
+            return uint32_t(value) / divisor + ((uint32_t(value) % divisor) >= (divisor - half));
+        }
+    }
 
   public:
     /**
@@ -123,7 +135,7 @@ class FixedPoint {
      * can be useful for some operations.
      */
     T value;
-    T raw() const { return value; }
+    constexpr T raw() const { return value; }
 
     /**
      * @brief The scale of the fixed point number.
@@ -152,9 +164,9 @@ class FixedPoint {
      */
     consteval FixedPoint(long double ld) {
         bool negative = ld < 0;
-        T integer = negative ? -ld : ld;
-        T fraction = ld * scale - integer * scale + (negative ? -0.5 : 0.5);
-        value = integer * scale + fraction;
+        long double scaled = ld * scale + (negative ? -0.5 : 0.5);
+        // Truncated toward zero. A literal outside T's range wraps.
+        value = T(int64_t(scaled));
     }
 
     constexpr FixedPoint() : value(0) {}
@@ -170,7 +182,7 @@ class FixedPoint {
      * fixed point number.
      */
     template <unsigned otherPrecisionBits = 12, std::integral U = int32_t>
-    explicit FixedPoint(FixedPoint<otherPrecisionBits, U> other) {
+    explicit constexpr FixedPoint(FixedPoint<otherPrecisionBits, U> other) {
         if constexpr (precisionBits == otherPrecisionBits) {
             value = T(other.value);
         } else if constexpr (precisionBits > otherPrecisionBits) {
@@ -198,22 +210,12 @@ class FixedPoint {
      */
     template <size_t factor = 1>
     constexpr T integer() const {
-        if constexpr (std::is_signed<T>::value) {
-            if (value < 0) {
-                return T(value - scale / (2 * factor)) / T(scale / factor);
-            }
-        }
-        return T(value + scale / (2 * factor)) / T(scale / factor);
+        return T(roundedDivide(scale / factor, scale / (2 * factor)));
     }
 
     template <std::integral U>
     constexpr U integer() const {
-        if constexpr (std::is_signed<T>::value) {
-            if (value < 0) {
-                return U((value - scale / 2) / scale);
-            }
-        }
-        return U((value + scale / 2) / scale);
+        return U(roundedDivide(scale, scale / 2));
     }
 
     /**
@@ -229,12 +231,14 @@ class FixedPoint {
      */
     template <std::integral U = T>
     constexpr U floor() const {
+        // Divide the unsigned magnitude and put the sign back, before narrowing
+        // to U. Nothing wraps this way, even next to the limits of T.
         if constexpr (std::is_signed<T>::value) {
             if (value < 0) {
-                return U(value - scale + 1) / U(scale);
+                return U(int32_t(0u - ((0u - uint32_t(value)) + (scale - 1)) / scale));
             }
         }
-        return U(value) / U(scale);
+        return U(uint32_t(value) / scale);
     }
 
     /**
@@ -252,10 +256,10 @@ class FixedPoint {
     constexpr U ceil() const {
         if constexpr (std::is_signed<T>::value) {
             if (value < 0) {
-                return U(value) / U(scale);
+                return U(int32_t(0u - (0u - uint32_t(value)) / scale));
             }
         }
-        return U(value + scale - 1) / U(scale);
+        return U(uint32_t(value) / scale + ((uint32_t(value) % scale) != 0));
     }
 
     /**
@@ -320,7 +324,7 @@ class FixedPoint {
     constexpr FixedPoint operator*(FixedPoint other) const {
         upType t = value;
         t *= other.value;
-        t /= scale;
+        t /= upType(scale);
         FixedPoint ret;
         ret.value = t;
         return ret;
@@ -343,7 +347,7 @@ class FixedPoint {
             }
         } else if constexpr (sizeof(T) < 4) {
             upType t = value;
-            t *= scale;
+            t *= upType(scale);
             t /= other.value;
             ret.value = t;
         }
@@ -353,7 +357,17 @@ class FixedPoint {
     template <std::integral U>
     constexpr FixedPoint operator/(U other) const {
         FixedPoint ret = *this;
-        ret.value /= other;
+        if constexpr (std::is_signed<T>::value && !std::is_signed<U>::value) {
+            // A signed value divided by an unsigned one converts to unsigned
+            // first, so divide the magnitude and put the sign back.
+            if constexpr (sizeof(U) > 4) {
+                if (other > 0xffffffffu) return FixedPoint(T(0), RAW);
+                return *this / uint32_t(other);
+            }
+            ret.value = value < 0 ? T(0u - (0u - uint32_t(value)) / other) : T(uint32_t(value) / other);
+        } else {
+            ret.value /= other;
+        }
         return ret;
     }
 
@@ -388,7 +402,7 @@ class FixedPoint {
     constexpr FixedPoint& operator*=(FixedPoint other) {
         upType t = value;
         t *= other.value;
-        t /= scale;
+        t /= upType(scale);
         value = t;
         return *this;
     }
@@ -406,9 +420,9 @@ class FixedPoint {
             } else if constexpr (!std::is_signed<T>::value) {
                 value = FixedPointInternals::iDiv(value, other.value, scale);
             }
-        } else if constexpr (sizeof(T) == 2) {
+        } else if constexpr (sizeof(T) < 4) {
             upType t = value;
-            t *= scale;
+            t *= upType(scale);
             t /= other.value;
             value = t;
         }
@@ -417,7 +431,11 @@ class FixedPoint {
 
     template <std::integral U>
     constexpr FixedPoint& operator/=(U other) {
-        value /= other;
+        if constexpr (std::is_signed<T>::value && !std::is_signed<U>::value) {
+            value = (*this / other).value;
+        } else {
+            value /= other;
+        }
         return *this;
     }
 
@@ -470,36 +488,38 @@ class FixedPoint {
     constexpr bool operator!() const { return value == 0; }
 };
 
-template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1 << precisionBits,
+template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1u << precisionBits,
           std::integral U = int32_t>
 constexpr FixedPoint<precisionBits, T, scale> operator+(U a, FixedPoint<precisionBits, T, scale> b) {
     return b + a;
 }
 
-template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1 << precisionBits,
+template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1u << precisionBits,
           std::integral U = int32_t>
 constexpr FixedPoint<precisionBits, T, scale> operator-(U a, FixedPoint<precisionBits, T, scale> b) {
     return -b + a;
 }
 
-template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1 << precisionBits,
+template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1u << precisionBits,
           std::integral U = int32_t>
 constexpr FixedPoint<precisionBits, T, scale> operator*(U a, FixedPoint<precisionBits, T, scale> b) {
     return b * a;
 }
 
-template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1 << precisionBits,
+template <unsigned precisionBits = 12, std::integral T = int32_t, unsigned scale = 1u << precisionBits,
           std::integral U = int32_t>
 constexpr FixedPoint<precisionBits, T, scale> operator/(U a, FixedPoint<precisionBits, T, scale> b) {
     FixedPoint<precisionBits, T, scale> ret;
     if constexpr (sizeof(T) == 4) {
         if constexpr (std::is_signed<T>::value || std::is_signed<U>::value) {
-            ret.value = FixedPointInternals::dDiv(a * FixedPoint<precisionBits, T>::scale, b.raw(), scale);
-        } else if constexpr (!std::is_signed<T>::value && !std::is_signed<U>::value) {
-            ret.value = FixedPointInternals::iDiv(a * FixedPoint<precisionBits, T>::scale, b.raw(), scale);
+            ret.value = FixedPointInternals::dDiv(a * int32_t(scale), b.raw(), scale);
+        } else {
+            ret.value = FixedPointInternals::iDiv(a * uint32_t(scale), b.raw(), scale);
         }
-    } else if constexpr (sizeof(T) == 2) {
-        ret.value = a * FixedPoint<precisionBits, T>::scale / b.raw();
+    } else if constexpr (sizeof(T) <= 2) {
+        // a / b in the external scale is a * scale * scale / b.raw(); the 16 and
+        // 8 bit paths need the full width and the actual scale, not the default.
+        ret.value = T(int64_t(a) * scale * scale / b.raw());
     }
     return ret;
 }

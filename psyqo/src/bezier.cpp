@@ -26,26 +26,6 @@ SOFTWARE.
 
 #include "psyqo/bezier.hh"
 
-namespace {
-
-struct Weights {
-    psyqo::FixedPoint<> f1, f2, f3, f4;
-};
-
-Weights weights(psyqo::FixedPoint<> t) {
-    using namespace psyqo::fixed_point_literals;
-    psyqo::FixedPoint<> t2 = t * t;
-    psyqo::FixedPoint<> t3 = t2 * t;
-
-    psyqo::FixedPoint<> mt = 1.0_fp - t;
-    psyqo::FixedPoint<> mt2 = mt * mt;
-    psyqo::FixedPoint<> mt3 = mt2 * mt;
-
-    return {mt3, mt2 * t * 3, mt * t2 * 3, t3};
-}
-
-}  // namespace
-
 psyqo::Vec2 psyqo::Bezier::cubic(const psyqo::Vec2& a, const psyqo::Vec2& b, const psyqo::Vec2& c, const psyqo::Vec2& d,
                                  psyqo::FixedPoint<> t) {
     auto [f1, f2, f3, f4] = weights(t);

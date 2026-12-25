@@ -136,6 +136,66 @@ CESTER_TEST(cpu_BRANCH_BRANCH_slot, cpu_tests,
     cester_assert_uint_eq(9, out);
 )
 
+// the first of the two branches is not taken here, so the slot of
+// the second one is an ordinary instruction, and runs once; $v1 is
+// 1, from memory, so that a recompiler can't tell in advance; the
+// result counts the slot, plus 16 if the second one isn't taken
+#define UNTAKEN(first, second)                                                    \
+    ({                                                                            \
+        static volatile uint32_t s_one = 1;                                       \
+        register uint32_t one asm("v1") = s_one;                                  \
+        register uint32_t out asm("v0");                                          \
+        __asm__ __volatile__(".set push\n.set noreorder\n"                        \
+                             "li $v0, 0\nnop\n"                                    \
+                             first ", 2f\n" second "\naddiu $v0, 1\n"            \
+                             "addiu $v0, 16\n1:nop\n2:nop\n.set pop\n"           \
+                             : "=&r"(out) : "r"(one));                            \
+        out;                                                                      \
+    })
+CESTER_TEST(cpu_untaken_BRANCH_BRANCH_slot, cpu_tests,
+    uint32_t out = UNTAKEN("bne $0, $0", "bne $0, $0, 1f");
+    cester_assert_uint_eq(17, out);
+    out = UNTAKEN("beq $v1, $0", "blez $v1, 1f");
+    cester_assert_uint_eq(17, out);
+    out = UNTAKEN("beq $v1, $0", "bne $v1, $v1, 1f");
+    cester_assert_uint_eq(17, out);
+    out = UNTAKEN("beq $v1, $0", "bgtz $v1, 1f");
+    cester_assert_uint_eq(1, out);
+    // the target of the second one is the instruction after its
+    // slot, so it goes there either way
+    out = UNTAKEN("beq $v1, $0", "blez $v1, . + 8");
+    cester_assert_uint_eq(17, out);
+    out = UNTAKEN("beq $v1, $0", "bgtz $v1, . + 8");
+    cester_assert_uint_eq(17, out);
+)
+
+// a branch or jump that links, in the slot of a taken branch,
+// links to the instruction after its own slot; that slot is at
+// the target of the first branch, where $t0 points
+#define LINK_IN_SLOT(second)                                                      \
+    ({                                                                            \
+        static volatile uint32_t s_one = 1;                                       \
+        register uint32_t one asm("v1") = s_one;                                  \
+        register uint32_t link asm("v0");                                         \
+        __asm__ __volatile__(".set push\n.set noreorder\n.set noat\n"            \
+                             "la $t0, 1f\nla $t1, 2f\nnop\n"                      \
+                             "bgtz $v1, 1f\n" second "\n"                        \
+                             "nop\nnop\n1:nop\n2:nop\n"                          \
+                             "subu $v0, $ra, $t0\n.set pop\n"                    \
+                             : "=&r"(link) : "r"(one) : "t0", "t1", "ra");        \
+        link;                                                                     \
+    })
+CESTER_TEST(cpu_link_in_a_taken_slot, cpu_tests,
+    uint32_t link = LINK_IN_SLOT("jal 2f");
+    cester_assert_uint_eq(4, link);
+    link = LINK_IN_SLOT("jalr $t1");
+    cester_assert_uint_eq(4, link);
+    link = LINK_IN_SLOT("bgezal $v1, . + 8");
+    cester_assert_uint_eq(4, link);
+    link = LINK_IN_SLOT("bltzal $v1, . + 8");
+    cester_assert_uint_eq(4, link);
+)
+
 CESTER_TEST(cpu_JUMP_JUMP_slot, cpu_tests,
     // while branches are relative PC adjustments, jumps
     // are absolute; this is technically the same test as
@@ -216,6 +276,41 @@ CESTER_TEST(cpu_DIVU_by_zero, cpu_tests,
 
     cester_assert_int_eq(42, hi);
     cester_assert_int_eq(-1, lo);
+)
+
+// Division never raises an exception. By zero, hi is the dividend and lo is -1,
+// or +1 for a negative signed dividend; 80000000h / -1 gives 80000000h, no
+// remainder.
+CESTER_TEST(cpu_DIV_edge_results, cpu_tests,
+    static const uint32_t rows[11][5] = {
+        // signed, rs, rt, hi, lo
+        {1, 0x00000001, 0, 0x00000001, 0xffffffff},
+        {1, 0x7fffffff, 0, 0x7fffffff, 0xffffffff},
+        {1, 0x80000000, 0, 0x80000000, 0x00000001},
+        {1, 0x80000001, 0, 0x80000001, 0x00000001},
+        {1, 0xffffffff, 0, 0xffffffff, 0x00000001},
+        {1, 0x80000000, 0xffffffff, 0x00000000, 0x80000000},
+        {1, 0xffffff9c, 7, 0xfffffffe, 0xfffffff2},
+        {0, 0x7fffffff, 0, 0x7fffffff, 0xffffffff},
+        {0, 0x80000000, 0, 0x80000000, 0xffffffff},
+        {0, 0xffffffff, 0, 0xffffffff, 0xffffffff},
+        {0, 0x80000000, 0xffffffff, 0x80000000, 0x00000000}};
+    for (unsigned i = 0; i < 11; i++) {
+        uint32_t hi, lo;
+        // hi and lo start out as values no row expects
+        __asm__ __volatile__("mthi  %0\nmtlo  %0\nnop\nnop\n" : : "r"(0x55555555));
+        // the $0 form keeps the assembler from adding its own checks
+        if (rows[i][0]) {
+            __asm__ __volatile__("div   $0, %2, %3\nmfhi  %0\nmflo  %1\nnop\nnop\n"
+                                 : "=&r"(hi), "=r"(lo) : "r"(rows[i][1]), "r"(rows[i][2]));
+        } else {
+            __asm__ __volatile__("divu  $0, %2, %3\nmfhi  %0\nmflo  %1\nnop\nnop\n"
+                                 : "=&r"(hi), "=r"(lo) : "r"(rows[i][1]), "r"(rows[i][2]));
+        }
+        cester_assert_uint_eq(rows[i][3], hi);
+        cester_assert_uint_eq(rows[i][4], lo);
+    }
+    cester_assert_uint_eq(0, s_got80);
 )
 
 // Both operands are known constants in the same block, which is the case a
@@ -309,8 +404,10 @@ CESTER_TEST(cpu_MULTU_constant_operands, cpu_tests,
 CESTER_TEST(links, cpu_tests,
     uint32_t r = linkandload();
     cester_assert_uint_eq(0, r);
+    // the address after the delay slot of the jal
+    extern const uint32_t lwandlink_link[];
     r = lwandlink();
-    cester_assert_uint_ne(0, r);
+    cester_assert_uint_eq((uint32_t)lwandlink_link, r);
 )
 
 CESTER_TEST(delayslot_load_first_entry, cpu_tests,
@@ -329,8 +426,41 @@ CESTER_TEST(delayslot_load_first_entry, cpu_tests,
 )
 
 CESTER_TEST(nolink, cpu_tests,
+    // a branch that is not taken still links, to the address after its slot
+    extern const uint32_t nolink_link[];
     uint32_t r = nolink();
-    cester_assert_uint_ne(0, r);
+    cester_assert_uint_eq((uint32_t)nolink_link, r);
+)
+
+// bltzal and bgezal link whether or not they branch, and with $ra as the
+// tested register they test its value from before the link. links.s returns
+// whether the branch was taken, and stores the $ra it left behind.
+CESTER_MAYBE_TEST(link_register_tested, cpu_tests,
+    typedef uint32_t (*LinkFn)(uint32_t ra, uint32_t * link);
+    uint32_t bltzal_ra(uint32_t ra, uint32_t * link);
+    uint32_t bgezal_ra(uint32_t ra, uint32_t * link);
+    extern const uint32_t bltzal_ra_link[];
+    extern const uint32_t bgezal_ra_link[];
+    // The link address is negative at a KSEG0 address and positive at a KUSEG
+    // one, so testing the new $ra would give the same answer for both values.
+    static const uint32_t segs[2] = {0x80000000u, 0};
+    for (unsigned s = 0; s < 2; s++) {
+        LinkFn ltz = (LinkFn)(((uint32_t)bltzal_ra & 0x1fffffffu) | segs[s]);
+        LinkFn gez = (LinkFn)(((uint32_t)bgezal_ra & 0x1fffffffu) | segs[s]);
+        uint32_t ltzLink = ((uint32_t)bltzal_ra_link & 0x1fffffffu) | segs[s];
+        uint32_t gezLink = ((uint32_t)bgezal_ra_link & 0x1fffffffu) | segs[s];
+        for (unsigned negative = 0; negative < 2; negative++) {
+            uint32_t before = negative ? 0x80000000u : 1;
+            uint32_t link = 0;
+            uint32_t taken = ltz(before, &link);
+            cester_assert_uint_eq(negative, taken);
+            cester_assert_uint_eq(ltzLink, link);
+            link = 0;
+            taken = gez(before, &link);
+            cester_assert_uint_eq(!negative, taken);
+            cester_assert_uint_eq(gezLink, link);
+        }
+    }
 )
 
 CESTER_TEST(store_ahead, cpu_tests,

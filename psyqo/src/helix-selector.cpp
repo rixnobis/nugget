@@ -50,7 +50,7 @@ void psyqo::HelixSelector::setStickAngle(Angle a) {
     // The stick angle IS the cursor angle, so this is a straight conversion
     // rather than an integration: no drift, and pointing the stick somewhere
     // new puts the cursor there rather than winding toward it.
-    FixedPoint<> want = FixedPoint<>(a) / m_angleStep;
+    FixedPoint<> want(int32_t(a.raw() * 2 * int32_t(m_config.itemsPerTurn)), FixedPoint<>::RAW);
     // `a` lives in (-1.0_pi, 1.0_pi], so `want` lands in one arbitrary lap.
     // Slide it to the lap nearest where the cursor already is; that, and only
     // that, is what the crank accumulates.
@@ -72,7 +72,13 @@ void psyqo::HelixSelector::activate() {
 }
 
 void psyqo::HelixSelector::update(const Trig<>& trig) {
-    m_position += (m_target - m_position) * m_config.settleRate;
+    FixedPoint<> step = (m_target - m_position) * m_config.settleRate;
+    // The last few units are too small for the rate, and rounded down to nothing.
+    if ((step.raw() == 0) && (m_config.settleRate.raw() != 0)) {
+        m_position = m_target;
+    } else {
+        m_position += step;
+    }
     normalize();
     unsigned index = resolve();
     if (index != m_selected) {
@@ -103,25 +109,43 @@ unsigned psyqo::HelixSelector::wrap(int32_t i) const {
     return unsigned(i);
 }
 
+static constexpr psyqo::FixedPoint<> c_cameraPlane = 4.0;
+
 void psyqo::HelixSelector::build(const Trig<>& trig) {
     m_slotCount = 0;
-    int32_t base = m_position.integer<int32_t>();
-    int32_t first = base - int32_t(m_config.nearSpan);
-    int32_t last = base + int32_t(m_config.farSpan);
+    int32_t base = nearest();
+    // Everything below counts away from the camera: `i` is `base + n * away`, and
+    // the items with a negative `n` are the ones between the cursor and the camera.
+    const int32_t away = (m_config.pitch.raw() < 0) ? -1 : 1;
+    int32_t first = -int32_t(m_config.nearSpan);
+    int32_t last = int32_t(m_config.farSpan);
+    auto depth = [this, base, away](int32_t n) {
+        return m_config.cursorZ + (FixedPoint<>(base + n * away, int32_t(0)) - m_position) * m_config.pitch;
+    };
+    // Anything at or behind the camera plane is gone.
+    while ((first < 0) && (depth(first) <= c_cameraPlane)) first++;
+    // Never ask for more slots than there is room for. Drop from the far end
+    // first, which is drawn smallest, then from the near end, but never the item
+    // under the cursor.
+    int32_t excess = last - first + 1 - int32_t(c_maxSlots);
+    if (excess > 0) {
+        last = (last - excess > 0) ? last - excess : 0;
+        first = (last - first < int32_t(c_maxSlots)) ? first : last - int32_t(c_maxSlots) + 1;
+    }
     // Furthest first, so the caller can draw straight down the list. `i` is a
     // position ON THE HELIX, which is unbounded; the item it shows is `i` wrapped.
-    for (int32_t i = last; i >= first; i--) {
+    for (int32_t n = last; n >= first; n--) {
         if (m_slotCount >= c_maxSlots) break;
-        FixedPoint<> d = FixedPoint<>(i, int32_t(0)) - m_position;
-        FixedPoint<> z = m_config.cursorZ + d * m_config.pitch;
-        // Anything at or behind the camera plane is gone.
-        if (z.raw() <= (FixedPoint<>(int32_t(4), int32_t(0))).raw()) continue;
+        int32_t i = base + n * away;
+        FixedPoint<> d = (FixedPoint<>(i, int32_t(0)) - m_position) * away;
+        FixedPoint<> z = depth(n);
+        if (z <= c_cameraPlane) continue;
         FixedPoint<> s = m_config.cameraDistance / z;
         // The spoke is the item's OWN and does not move: only `z` above depends
         // on the cursor. `i * angleStep` runs past a full turn and the cosine
         // table normalises through a uint32_t modulo, so i and i+itemsPerTurn
         // land on the same spoke by construction.
-        Angle theta = Angle(FixedPoint<>(i, int32_t(0)) * m_angleStep);
+        Angle theta = spokeAngle(FixedPoint<>(i, int32_t(0)));
         Angle half = Angle(m_angleStep * m_config.gap) / int32_t(2);
         Angle t0 = theta - half;
         Angle t1 = theta + half;
@@ -143,7 +167,7 @@ void psyqo::HelixSelector::build(const Trig<>& trig) {
     // The cursor is the thing that moves. Its angle is the continuous cursor
     // position on the same spoke scale, so it sweeps between spokes rather than
     // snapping, and it sits just inside the ring at the cursor's own depth.
-    Angle cursorAngle = Angle(m_position * m_angleStep);
+    Angle cursorAngle = spokeAngle(m_position);
     FixedPoint<> cc = trig.cos(cursorAngle), cSin = trig.sin(cursorAngle);
     FixedPoint<> cs = m_config.cameraDistance / m_config.cursorZ;
     FixedPoint<> rTip = m_config.innerRadius * cs - m_config.cursorGap;

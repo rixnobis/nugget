@@ -4,10 +4,13 @@
 // hwfarm/ps1 commit status. See .github/workflows/hwfarm.yml.
 //
 //   node .github/scripts/hwfarm.js run [--out results.json] [name...]
+//   node .github/scripts/hwfarm.js list     prints every ps-exe listed below
 //
 // Run from the repository root, after `make -C tests all` (no PCSX_TESTS: the
 // hardware runs every case, including the ones gated off for the emulator).
-// HWTEST_TOKEN has to be set. With names, only those suites are submitted.
+// HWTEST_TOKEN has to be set. With names, only those suites are submitted, and
+// the exit code is 1 when they did not all pass. A name that is not in TESTS
+// submits nothing and exits 2. Without names the verdict is in the results file.
 //
 // The farm is a post-merge lane, never a gate. All six consoles share one
 // runner, and on its incident paths (heartbeat_timeout, lease_timeout,
@@ -33,16 +36,54 @@ const POLL_MS = 10000;
 // tests/runtime/runtime.c, which the farm reads back as the verdict. A feature
 // restricts the test to the consoles advertising it, through its own job file.
 const TESTS = [
+    'kernel-objects;bios/kernel-objects/kernel-objects',
     'kernel-printf-strcmp;bios/kernel-printf-strcmp/kernel-printf-strcmp',
+    'kernel-conformance;bios/kernel-conformance/kernel-conformance',
+    'kernel-heap;bios/kernel-heap/kernel-heap',
+    'kernel-setconf;bios/kernel-setconf/kernel-setconf',
+    'kernel-files;bios/kernel-files/kernel-files',
+    'cd-conformance;bios/cd-conformance/cd-conformance',
     'tty-circ;bios/tty-circ/tty-circ',
+    'libc-conformance;bios/libc-conformance/libc-conformance',
+    'kernel-lib;bios/kernel-lib/kernel-lib',
+    'rom-speed;bios/rom-speed/rom-speed',
     'cop0;cpu/cop0/cop0',
     'cpu;cpu/cpu/cpu',
     'crt0-cop2;cpu/crt0-cop2/crt0-cop2',
+    'exception-state;cpu/exception-state/exception-state',
+    'opcodes;cpu/opcodes/opcodes',
+    'gte-gpl-overflow;gte/gpl-overflow/gte-gpl-overflow',
+    'gte-unused-commands;gte/unused-commands/gte-unused-commands',
+    'memctrl-map;bus/memctrl-map/memctrl-map',
     'dma;dma/dma/dma',
     'dma-rewrite2;dma/rewrite2/dma-rewrite2',
+    'dma-ram-edge;dma/ram-edge/dma-ram-edge',
+    'dma-edges;dma/edges/edges',
+    'dma-rates;dma/rates/dma-rates',
+    'dma-arbitration;dma/arbitration/dma-arbitration',
     'gpu-command;gpu/command/gpu-command',
     'gpu-async-stress;gpu/async-stress/gpu-async-stress',
     'gpu-dfe-480i;gpu/dfe-480i/gpu-dfe-480i',
+    'gpu-dfe-modes;gpu/dfe-modes/gpu-dfe-modes',
+    'gpu-fill-width;gpu/fill-width/gpu-fill-width',
+    'gpu-cache-flush;gpu/cache-flush/gpu-cache-flush',
+    'gpu-rect-flip;gpu/rect-flip/gpu-rect-flip',
+    'gpu-texpage-open-bus;gpu/texpage-open-bus/gpu-texpage-open-bus',
+    'gpu-dma-done;gpu/dma-done/gpu-dma-done',
+    'gpu-dma-rates;gpu/dma-rates/gpu-dma-rates',
+    'gpu-dma-huge-block;gpu/dma-huge-block/gpu-dma-huge-block',
+    'gpu-attribute-order;gpu/attribute-order/gpu-attribute-order',
+    'gpu-attribute-order-poly;gpu/attribute-order-poly/gpu-attribute-order-poly',
+    'gpu-polyline-cost;gpu/polyline-cost/gpu-polyline-cost',
+    'gpu-gpustat-mirror;gpu/gpustat-mirror/gpu-gpustat-mirror',
+    'gpu-display-limits;gpu/display-limits/gpu-display-limits',
+    'gpu-gp1-query;gpu/gp1-query/gpu-gp1-query',
+    'gpu-gp1-details;gpu/gp1-details/gpu-gp1-details',
+    'gpu-timing-modes;gpu/timing-modes/gpu-timing-modes',
+    'gpu-subdivision;gpu/subdivision/gpu-subdivision',
+    'gpu-port-width;gpu/port-width/gpu-port-width',
+    'gpu-ready-bits;gpu/ready-bits/gpu-ready-bits',
+    'gpu-color-depth;gpu/color-depth/gpu-color-depth',
     'gpu-dma-dreq;gpu/dma-dreq/gpu-dma-dreq',
     'gpu-dma-loop;gpu/dma-loop/gpu-dma-loop',
     'gpu-dma-ring;gpu/dma-ring/gpu-dma-ring',
@@ -50,6 +91,15 @@ const TESTS = [
     'gpu-dma-forced;gpu/dma-forced/gpu-dma-forced',
     'gpuread-latch;gpu/gpuread-latch/gpuread-latch',
     'dev-wide;bus/dev-wide/dev-wide',
+    'ondie-write-width;bus/ondie-write-width/ondie-write-width',
+    'device-size;bus/device-size/device-size',
+    'istat-bits;cpu/istat-bits/istat-bits',
+    'partial-writes;bus/partial-writes/partial-writes',
+    'narrow-loads;bus/narrow-loads/narrow-loads',
+    'store-load-order;bus/store-load-order/store-load-order',
+    'fetch-store-order;bus/fetch-store-order/fetch-store-order',
+    'cop0-data-break;cpu/cop0-data-break/cop0-data-break',
+    'list-end-window;dma/list-end-window/list-end-window',
     'gpu-timing;gpu/timing/gpu-timing',
     'gpu-fbrect;gpu/fbrect/gpu-fbrect',
     'gpu-irq;gpu/irq/gpu-irq',
@@ -63,6 +113,7 @@ const TESTS = [
     'gpu-vram-move;gpu/vram-move/gpu-vram-move',
     'gte;gte/gte/gte',
     'gte-latency;gte/latency/gte-latency',
+    'gte-latency-cached;gte/latency-cached/gte-latency-cached',
     'gte-latency-color;gte/latency-color/gte-latency-color',
     'gte-latency-dpc;gte/latency-dpc/gte-latency-dpc',
     'gte-latency-lzcs;gte/latency-lzcs/gte-latency-lzcs',
@@ -71,23 +122,42 @@ const TESTS = [
     'gte-latency-mvmva;gte/latency-mvmva/gte-latency-mvmva',
     'gte-latency-perspective;gte/latency-perspective/gte-latency-perspective',
     'gte-latency-singles;gte/latency-singles/gte-latency-singles',
+    'gte-read-delay;gte/read-delay/gte-read-delay',
+    'gte-store-delay-branch;gte/store-delay-branch/gte-store-delay-branch',
     'gte-write-to-use;gte/write-to-use/gte-write-to-use',
+    'fetch-map;cpu/fetch-map/fetch-map',
     'icache;cpu/icache/icache',
+    'io-map;cpu/io-map/io-map',
     'irq-branch-slot;cpu/irq-branch-slot/irq-branch-slot',
+    'isc-const;cpu/isc-const/isc-const',
+    'load-delay;cpu/load-delay/load-delay',
+    'store-ahead;cpu/store-ahead/store-ahead',
     'libc;libc/libc/libc',
+    'lwl-cases;cpu/lwl-cases/lwl-cases',
     'load-timings;bus/load-timings/load-timings',
+    'bus-timing;cpu/bus-timing/bus-timing',
     'lz4;libc/lz4/lz4',
+    'mdec-status;mdec/status/mdec-status',
     'memcpy;libc/memcpy/memcpy',
     'memops-unroll;libc/memops-unroll/memops-unroll',
     'memset;libc/memset/memset',
     'modplayer-state;spu/modplayer-state/modplayer-state',
+    'spdplayer-state;spu/spdplayer-state/spdplayer-state',
     'spu-upload-exact;spu/upload-exact/spu-upload-exact',
+    'write-order;bus/write-order/write-order',
     'xmplayer-state;spu/xmplayer-state/xmplayer-state',
+    // A job with no assets gets no PCDRV host.
+    'pcdrv-probe-off;tooling/pcdrv-probe-off/pcdrv-probe-off',
+    'psyqo;psyqo/lib/psyqo-tests',
     'psyqo-480i-clear;psyqo/480i-clear/clear480i',
     'psyqo-480i-flip;psyqo/480i-flip/flip480i',
+    'psyqo-cdda-spectrum;psyqo/cdda-waterfall-spectrum/cdda-waterfall-spectrum',
+    'psyqo-dmachain;psyqo/dmachain/dmachain',
+    'psyqo-lua;psyqo/lua/psyqo-lua-tests',
     'psyqo-reinit;psyqo/reinit/reinit',
     'psyqo-spudma;psyqo/spudma/spudma',
     'psyqo-spuinit;psyqo/spuinit/spuinit',
+    'psyqo-spukeys;psyqo/spukeys/spukeys',
     'spu;spu/spu/spu',
     'spu-adpcm-decode;spu/adpcm-decode/spu-adpcm-decode',
     'spu-endmute;spu/endmute/spu-endmute',
@@ -117,36 +187,77 @@ const TESTS = [
     'spu-reverb-turns;spu/reverb-turns/spu-reverb-turns',
     'spu-revirq;spu/revirq/spu-revirq',
     'spu-volsweep;spu/volsweep/spu-volsweep',
+    'shello-cards;bios/shello-cards/shello-cards',
+    'shello-bootline;bios/shello-bootline/shello-bootline',
     'shell-480i-wait;bios/shell-480i-wait/shell-480i-wait',
     'sio-reset;sio/reset/sio-reset',
     'sio1-misc;sio/sio1-misc/sio1-misc',
+    'sio0-txen-latch;sio/txen-latch/sio0-txen-latch',
+    'setmem;bios/setmem/setmem',
+    'pad-timeout;bios/pad-timeout/pad-timeout',
+    'ack-wait;bios/ack-wait/ack-wait',
+    'cd-host-ports;cdrom/host-ports/cd-host-ports',
+    'cd-command-overlap;cdrom/command-overlap/cd-command-overlap',
+    'cd-no-disc;cdrom/no-disc/cd-no-disc',
+    'cd-decoder-regs;cdrom/decoder-regs/cd-decoder-regs',
     'cop0-write-keeps-registers;cpu/cop0-write-keeps-registers/cop0-write-keeps-registers',
     'str-player-alloc;cdrom/str-player-alloc/str-player-alloc',
     'timers;timers/timers/timers',
-    // Each card test erases the card in one fixed slot, so it only runs on a
-    // console whose card in that slot is a test card. Another console's slot 1
+    'timers-irq-modes;timers/irq-modes/timers-irq-modes',
+    'sio1-ack;sio/sio1-ack/sio1-ack',
+    // The farm runner answers its PCinit request, which is where the bytes come from.
+    'sio1-rx;sio/sio1-rx/sio1-rx',
+    // Each card test writes to the card in one fixed slot, and most erase it, so
+    // it only runs on a console whose card in that slot is a test card. Another console's slot 1
     // holds a PocketStation.
     'memcard;sio/memcard/memcard;memcard-slot1',
     'memcard-slot2;sio/memcard-slot2/memcard-slot2;memcard-slot2',
     'memcard-bios;bios/memcard-bios/memcard-bios;memcard-slot1',
     'memcard-bios-slot2;bios/memcard-bios-slot2/memcard-bios-slot2;memcard-slot2',
+    'memcard-files-slot2;bios/memcard-files-slot2/memcard-files-slot2;memcard-slot2',
+    // The other slot has to be empty.
+    'card-conformance;bios/card-conformance/card-conformance;memcard-slot1',
+    'card-conformance-slot2;bios/card-conformance-slot2/card-conformance-slot2;memcard-slot2',
+    // It needs slot 2 empty, and fails without calling format when something
+    // answers there. The feature keeps it off the consoles with a card in slot 2.
+    'format-no-card;bios/format-no-card/format-no-card;memcard-slot1',
     'memcard-pad;sio/memcard-pad/memcard-pad;memcard-slot1',
     'memcard-pad-slot2;sio/memcard-pad-slot2/memcard-pad-slot2;memcard-slot2',
+    // Writes one unused sector of the test card in slot 2 and puts it back.
+    'card-write;sio/card-write/card-write;memcard-slot2',
+    // These only read, so the PocketStation is one of the cards.
+    'card-commands;sio/card-commands/card-commands;memcard-slot1',
+    'card-commands-pocketstation;sio/card-commands/card-commands;pocketstation-mc1',
+    'card-commands-slot2;sio/card-commands-slot2/card-commands-slot2;memcard-slot2',
+    // By controller: an SCPH-110, a DualShock 2, and a multitap.
+    'rumble;sio/rumble/rumble;pad1-scph110',
+    'pad-config;sio/pad-config/pad-config;pad1-scph110',
+    'pad-config-port2;sio/pad-config-port2/pad-config-port2;pad2-ds2',
+    'ds2-buttons;sio/ds2-buttons/ds2-buttons;pad2-ds2',
+    'multitap-blocks;sio/multitap-blocks/multitap-blocks;tap1-memcard-b',
 ];
 for (const s of ['edges-clipping', 'line-endpoints-mask-bit', 'edge-walker-stress', 'texture-basic', 'cross-primitive-mask',
                  'edge-walker-precision', 'gouraud-color', 'quad-flat', 'texture-window-8-15', 'lines', 'dither', 'abr-matrix',
                  'tex-rect', 'cull-thresholds', 'tex-window-exhaustive', 'uv-boundary', 'affine', 'stride-sweep',
                  'stride-sign-cross', 'row-walk-drift', 'uv-overflow', 'slanted-gouraud', 'cull-disambiguation',
-                 'dither-semi'])
+                 'dither-semi', 'dither-classes', 'tex-depth-3', 'semi-gate', 'narrow-area'])
     TESTS.push(`gpu-raster-${s};gpu/raster/${s}/gpu-raster-${s}`);
 
 // ps-exe|reason. As in run-emulator.sh, a ps-exe in neither list fails the
 // run, so a new test cannot be left out by accident.
 const SKIPS = [
+    'bios/memcard-files/memcard-files|writes to the card in slot 1; the farm runs the slot 2 build',
+    'bios/card-conformance-no-writes/card-conformance-no-writes|for a console whose slots are not known; card-conformance has the same cases and more',
+    'bios/pad-empty-port/pad-empty-port|the emulator logs the accesses to SIO0, so it only runs there',
+    'bios/card-write-error/card-write-error|a save state makes the card report the write error, so it only runs in the emulator',
     'mdec/bsdec/bsdec|needs a captured bs-in.bin staged beside it',
     'cpu/bcc-bits/bcc-bits|probe: prints timings, no verdict',
     'cdrom/cd-cmd-latency/cd-cmd-latency|probe: prints timings, no verdict',
     'cdrom/edc-probe/edc-probe|probe: needs the bad-sector disc, prints what the drive does, no verdict',
+    'psyqo/cdrom/cdrom|needs its own disc',
+    'cdrom/str-player/str-player|needs its own disc',
+    'cdrom/archive/archive|needs its own disc',
+    'bios/cd-boot/cd-boot|needs to be booted from its own discs',
     'cdrom/commands/cdrom-commands|needs the disc from cdrom/common/create-test-iso.lua',
     'cdrom/reading/cdrom-reading|needs the disc from cdrom/common/create-test-iso.lua',
     'cdrom/playback/cdrom-playback|needs the disc from cdrom/common/create-test-iso.lua',
@@ -156,6 +267,7 @@ const SKIPS = [
     'cpu/cop0-sr/cop0-sr|probe: prints what each SR bit does, no verdict, ends in the ROM through BEV',
     'cpu/dcache/dcache|no hardware baseline recorded yet',
     'psyqo/irq-cop2/irqcop2|takeover probe: psyqo owns the kernel, so no exit break; prints its verdict over SIO1 and spins',
+    'psyqo/takeover-break/takeover-break|psyqo owns the kernel, so no exit break; prints its verdict over SIO1 and spins',
     'psyqo/irq-cost/irqcost|takeover probe: prints VBlank interrupt costs over SIO1, no verdict',
     'dma/modes/dma-modes|probe: loops forever, no verdict',
     'dma/priority/dma-priority|probe: loops forever, no verdict',
@@ -171,10 +283,10 @@ const SKIPS = [
     'gte/timing/gte-timing|probe: prints timings, no verdict',
     'pocketstation/memmap/pocketstation-memmap|needs the PocketStation console, which the pin excludes',
     'bus/mmio-partial-writes/mmio-partial-writes|probe: loops forever, no verdict',
-    'sio/rumble/rumble|needs a DualShock and someone to feel it',
     'tooling/msan/msan|exercises the emulator memory sanitizer',
     'sio/multitap/multitap|needs a setup-*.lua writing the shared display block, so it only runs in the emulator',
     'sio/tapcard/tapcard|needs a setup-*.lua arm and tap memory cards in pcsx-redux, so it only runs in the emulator',
+    'sio/memcard-eject/memcard-eject|needs the emulator Lua memory-card API to pull the card mid-transfer, so it only runs in the emulator',
     'tooling/msan-trip/msan-trip|exercises the emulator memory sanitizer',
     'tooling/alloc-tracker/alloc-tracker|exercises the emulator allocation tracker, needs -debugger',
     'bios/loadexe/loadexe|covers the emulator -loadexe path on the dynarec (pcsx-redux#2443), nothing to measure on silicon',
@@ -182,18 +294,17 @@ const SKIPS = [
     'tooling/pcdrv-net/pcdrv-net|needs a pcdrv host and a TCP echo peer',
     'tooling/pcdrv-net-off/pcdrv-net-off|needs a pcdrv host, checks the emulator with -pcdrvnet off',
     'tooling/pcdrv-args/pcdrv-args|needs a pcdrv host serving args://',
-    'tooling/pcdrv-probe-off/pcdrv-probe-off|checks the no-host probe against the emulator with pcdrv off, run by the pcsx-redux gtests',
-    'psyqo/psyqo/psyqo-tests|ends on pcsx_exit only, never halts on hardware',
     'psyqo/report-fixture/report-fixture|fails on purpose: fixture for the psyqo report, checked by the pcsx-redux gtests',
-    'psyqo/cdda-waterfall-spectrum/cdda-waterfall-spectrum|ends on pcsx_exit only, never halts on hardware',
-    'psyqo/dmachain/dmachain|ends on pcsx_exit only, never halts on hardware',
+    'bus/dev0-stores/dev0-stores|stores to the expansion port, so it needs a console with nothing in it, and the pinned ones have a cartridge',
     'bus/delay-size-autoinc/delay-size-autoinc|probe: prints what Delay/Size bit 13 does to split accesses, no verdict',
     'cpu/bcc-narrow/bcc-narrow|probe: prints BCC narrow-read results, no verdict',
     'cpu/bcc-store/bcc-store|probe: prints where each BCC/IsC store goes, no verdict',
     'cpu/spad-isc/spad-isc|probe: prints what scratchpad accesses do under each BCC/IsC, no verdict',
     'cpu/isc-bus/isc-bus|probe: prints bus errors and i-cache hits for unmapped addresses under IsC, no verdict',
     'cpu/bus-boundary/bus-boundary|probe: prints bus errors and values at memory-map edges and RAM_SIZE windows, no verdict',
-    'cpu/lwl-cases/lwl-cases|probe: prints every lwl/lwr/swl/swr alignment case, loops forever, no verdict',
+    'bios/bootstate/bootstate|probe: prints the state a program is entered with, loops forever, no verdict',
+    'bus/dev8-readback/dev8-readback|probe: prints DEV8 Delay/Size readbacks, no verdict',
+    'gte/store-delay/gte-store-delay|probe: prints which value each GTE access sees, no verdict',
     'dma/chopping/dma-chopping|probe: prints CPU progress during a chopped DMA2 transfer, no verdict',
     'dma/f8fc/dma-f8fc|probe: prints 1F8010F8h/1F8010FCh around DMA transfers, no verdict',
     'bus/exp2-width/exp2-width|probe: prints every access width to the EXP2 region, no verdict',
@@ -211,14 +322,18 @@ const SKIPS = [
     'tooling/stack-bounds-heap-quiet/stack-bounds-heap-quiet|emulator heap vs stack-bounds check (pcsx-redux#2551), no hardware verdict',
     'tooling/get-random/get-random|emulator get-random command, reads the dev board SRAM and checks a refused ROM write, no hardware verdict',
     'tooling/report-scratchpad/report-scratchpad|emulator report command with the report in the scratchpad, no hardware verdict',
+    'psyqo/cdrom-status/cdrom-status|opens and closes the lid from the emulator (setup.lua)',
     'tooling/profiler/profiler|fixture for the emulator call-path profiler, checks nothing itself, no hardware verdict',
 ];
-for (const d of ['bank-probe', 'clut-y-fold', 'display-area-y', 'drawing-area-y', 'drawing-offset-y', 'fast-fill-h-quirk', 'fast-fill-y',
-                 'gp1-09-matrix', 'primitives-cross', 'transfer-h-quirk', 'vram-blit-y', 'vram-transfers-y']) {
+for (const d of ['display-area-y', 'fast-fill-h-quirk', 'fast-fill-y', 'gp1-09-matrix']) {
     SKIPS.push(`gpu/2mb-vram/${d}/${d}|probe for 2MB-VRAM hardware: loops forever, no verdict`);
 }
-for (const d of ['gate-flip-queued', 'texpage-upper', 'transfer-wrap-y']) {
+for (const d of ['drawing-area-y', 'drawing-offset-y', 'gate-flip-queued', 'primitives-cross', 'texpage-upper',
+                 'transfer-h-quirk', 'transfer-wrap-y', 'vram-blit-y', 'vram-transfers-y']) {
     SKIPS.push(`gpu/2mb-vram/${d}/${d}|needs 2MB-VRAM hardware, the pinned consoles have 1MB`);
+}
+for (const d of ['bank-probe', 'clut-y-fold']) {
+    SKIPS.push(`gpu/2mb-vram/${d}/${d}|only reports whether there is a second VRAM bank, and the pinned consoles have 1MB`);
 }
 
 // Ticket failure codes that say nothing about the program. The lower-case
@@ -359,6 +474,12 @@ async function run(argv) {
         if (argv[i] === '--out') out = argv[++i];
         else only.push(argv[i]);
     }
+    const names = new Set(TESTS.map((t) => t.split(';')[0]));
+    const unknown = only.filter((name) => !names.has(name));
+    if (unknown.length) {
+        console.error(`not in TESTS: ${unknown.join(' ')}`);
+        process.exit(2);
+    }
     const problems = only.length ? [] : listed('tests');
     problems.forEach((p) => console.log(p));
     if (problems.length) {
@@ -443,6 +564,9 @@ async function run(argv) {
     const summary = summarize(results);
     fs.writeFileSync(out, JSON.stringify({ summary, results }, null, 2));
     console.log(`\n${summary.state}: ${summary.description}`);
+    // The nightly job runs without names and reads the results file; a
+    // nonzero exit there would fail its step.
+    if (only.length && summary.state !== 'success') process.exitCode = 1;
 }
 
 module.exports = { classify, summarize, listed, refusal, TESTS, SKIPS, REVISION };
@@ -458,8 +582,13 @@ if (require.main === module) {
         console.log(`hwfarm manifest OK: ${TESTS.length} run, ${SKIPS.length} skipped`);
         process.exit(0);
     }
+    if (cmd === 'list') {
+        for (const t of TESTS) console.log(t.split(';')[1]);
+        for (const s of SKIPS) console.log(s.split('|')[0]);
+        process.exit(0);
+    }
     if (cmd !== 'run') {
-        console.error('usage: hwfarm.js run [--out results.json] [name...] | hwfarm.js check');
+        console.error('usage: hwfarm.js run [--out results.json] [name...] | hwfarm.js check | hwfarm.js list');
         process.exit(2);
     }
     run(rest).catch((e) => {

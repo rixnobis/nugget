@@ -107,7 +107,7 @@ class HelixSelector {
         FixedPoint<> outerRadius = 68.0;
         FixedPoint<> cameraDistance = 128.0;  // h in the r = R * h / z divide
         FixedPoint<> cursorZ = 150.0;         // z of the item under the cursor
-        FixedPoint<> pitch = 10.0;            // z travelled per item
+        FixedPoint<> pitch = 10.0;            // z travelled per item; negative brings later items closer
         FixedPoint<> gap = 0.88;              // fraction of the angular step drawn
         FixedPoint<> settleRate = 0.3;        // per frame, toward the target
         unsigned itemsPerTurn = 20;
@@ -172,9 +172,17 @@ class HelixSelector {
 
     unsigned wrap(int32_t i) const;
 
-    unsigned resolve() const {
-        FixedPoint<> half(int32_t(0), int32_t(FixedPoint<>::scale / 2));
-        return wrap((m_position + half).integer<int32_t>());
+    unsigned resolve() const { return wrap(nearest()); }
+
+    // Halves round up, on both sides of zero, so that the item stays the same when
+    // the position moves by whole laps.
+    int32_t nearest() const { return (m_position + FixedPoint<>(0.5)).floor<int32_t>(); }
+
+    // The angle of a helix position, exact at whole laps: an item and the one a
+    // full turn away share a spoke, which a truncated per-item step did not keep.
+    Angle spokeAngle(FixedPoint<> pos) const {
+        int32_t n = int32_t(m_config.itemsPerTurn ? m_config.itemsPerTurn : 1);
+        return Angle(int32_t(pos.raw() / (2 * n)), Angle::RAW);
     }
 
     void emit(Event e) {

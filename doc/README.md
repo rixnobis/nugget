@@ -38,7 +38,8 @@ top level, because other projects build them by path.
 ### Systems and examples
 
  - [openbios](../openbios) A fully functional BIOS implementation for the PlayStation 1, based on the reverse engineering of Sony's BIOS.
- - [shell](../shell) The tiny shell project. This is currently the shell software that OpenBIOS uses to have a boot logo and chime.
+ - [shello](../shello) The shell OpenBIOS starts: boot logo, chime, and a message saying what is wrong with the disc when it cannot be booted. Built on psyqo.
+ - [shell](../shell) The older shell, in plain C, with the logo and the chime only. `OPENBIOS_SHELL=shell` builds OpenBIOS with it.
  - [helloworld](../examples/helloworld) A very simple hello world.
  - [cxxhello](../examples/cxxhello) A very quick hello world using C++.
  - [cube](../examples/cube) A small demo that's demonstrating the use of the converted psyq libraries.
@@ -53,7 +54,7 @@ top level, because other projects build them by path.
 
 A toolchain will need to be installed before any of the projects can be built. The [PSYQo's Getting Started](../psyqo/GETTING_STARTED.md) documentation has instructions on how to install the toolchain.
 
-Use the `Makefile` in each project to build that project. `cube` is the exception: it links against the converted Sony libraries, which have to be produced locally first. See [psyq](../psyq/README.md).
+Use the `Makefile` in each project to build that project. `cube` and [the PsyQ alloc-tracker one](../psyq/examples/alloc-tracker) are the exceptions: they link against the converted Sony libraries, which have to be produced locally first. See [psyq](../psyq/README.md).
 
 The header of the PS-X EXE files these builds produce carries an info block, described in [psexe-header.md](psexe-header.md).
 

@@ -72,8 +72,9 @@ CESTER_TEST(simplePlayingUntilEnd, test_instances,
     cester_assert_uint_eq(1, responseSize1);
     cester_assert_uint_eq(2, response2[0]);
     cester_assert_uint_eq(1, responseSize2);
-    // Should finish in 1640ms to 1960ms.
-    cester_assert_uint_ge(time1, 1640000);
+    // Should finish in 1600ms to 1960ms. A SCPH-9002 took 1635520us in one run
+    // and 1768896us in another.
+    cester_assert_uint_ge(time1, 1600000);
     cester_assert_uint_lt(time1, 1960000);
     ramsyscall_printf("Simple Playing until end, finished in %ius\n", time1);
 )
@@ -227,4 +228,40 @@ CESTER_TEST(simplePlayingUntilEndWithReport, test_instances,
             responses[i * 16 + 0], responses[i * 16 + 1], responses[i * 16 + 2], responses[i * 16 + 3],
             responses[i * 16 + 4], responses[i * 16 + 5], responses[i * 16 + 6], responses[i * 16 + 7]);
     }
+)
+
+CESTER_MAYBE_TEST(playPastLastTrack, test_instances,
+    // The test disc has 25 tracks. Play with a higher number starts the last one, not the
+    // track that is playing. The track in between is the control.
+    static const uint8_t parameters[] = {0x26, 0x99, 0x03};
+    static const uint8_t expected[] = {0x25, 0x25, 0x03};
+    for (unsigned i = 0; i < 3; i++) {
+        int resetDone = resetCDRom();
+        cester_assert_true(resetDone);
+        if (!resetDone) return;
+        uint8_t tracks[2] = {0, 0};
+        uint8_t causes[2];
+        for (unsigned j = 0; j < 2; j++) {
+            uint8_t response[16];
+            CDROM_REG0 = 0;
+            CDROM_REG2 = j ? parameters[i] : 0x02;
+            CDROM_REG1 = CDL_PLAY;
+            waitCDRomIRQ();
+            causes[j] = ackCDRomCause();
+            discardResponse();
+            initializeTime();
+            while (updateTime() < (j ? 1500000 : 3000000));
+            CDROM_REG0 = 0;
+            CDROM_REG1 = CDL_GETLOCP;
+            waitCDRomIRQ();
+            uint8_t cause = ackCDRomCause();
+            if ((readResponse(response) == 8) && (cause == 3)) tracks[j] = response[0];
+        }
+        ramsyscall_printf("Play %02x while track %02x plays: track %02x\n", parameters[i], tracks[0], tracks[1]);
+        cester_assert_uint_eq(3, causes[0]);
+        cester_assert_uint_eq(0x02, tracks[0]);
+        cester_assert_uint_eq(3, causes[1]);
+        cester_assert_uint_eq(expected[i], tracks[1]);
+    }
+    resetCDRom();
 )

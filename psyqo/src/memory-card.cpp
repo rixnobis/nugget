@@ -168,11 +168,39 @@ void psyqo::MemoryCard::startAsyncWhenRecovered(Action action, Port port, uint16
     }
     if (recovered()) {
         startTransfer(action, port, sector, readBuf, writeBuf);
+        m_watchedStep = 0;
+        if (!m_watching) {
+            m_watching = true;
+            watchAsyncTransfer();
+        }
         return;
     }
     Kernel::queueCallback([this, action, port, sector, readBuf, writeBuf]() {
         startAsyncWhenRecovered(action, port, sector, readBuf, writeBuf);
     });
+}
+
+// The callback queue also delivers the completion, so whatever the application
+// waits with, it runs this too. A VBlank handler would not do: once the kernel
+// is taken over, the exception vector counts most vblanks without calling any.
+void psyqo::MemoryCard::watchAsyncTransfer() {
+    if (m_action == Action::None) {
+        m_watching = false;
+        return;
+    }
+    int step = currentStep();
+    uint32_t frame = readFrameCounter();
+    if (step != m_watchedStep) {
+        m_watchedStep = step;
+        m_watchedFrame = frame;
+    } else if (frame - m_watchedFrame >= c_stepTimeoutFrames) {
+        // With interrupts off, finishTransfer() runs as it does from irq(). An
+        // acknowledge may still have come in since the step was read.
+        Kernel::fastEnterCriticalSection();
+        if (m_action != Action::None && currentStep() == step) finishTransfer(Error::Timeout);
+        Kernel::fastLeaveCriticalSection();
+    }
+    Kernel::queueCallback([this]() { watchAsyncTransfer(); });
 }
 
 void psyqo::MemoryCard::installIrqHandler() {
@@ -250,7 +278,11 @@ void psyqo::MemoryCard::startTransfer(Action action, Port port, uint16_t sector,
     uint32_t spins = 0;
     while (!CPU::IReg.isSet(CPU::IRQ::Controller) && ++spins < c_ackTimeoutShort);
     if (spins >= c_ackTimeoutShort) {
+        // As from irq(), with interrupts off: another handler may be queueing a
+        // callback too.
+        Kernel::fastEnterCriticalSection();
         finishTransfer(Error::NoCard);
+        Kernel::fastLeaveCriticalSection();
         return;
     }
 
@@ -268,10 +300,10 @@ void psyqo::MemoryCard::finishTransfer(Error result) {
     m_action = Action::None;
     SIO0Bus::endTransfer();
     m_result = result;
-    if (!m_blocking && m_callback) {
-        auto cb = eastl::move(m_callback);
-        m_callback = nullptr;
-        Kernel::queueCallbackFromISR([cb = eastl::move(cb), result]() mutable { cb(result); });
+    if (!m_blocking) {
+        // Two words, so the function keeps them inside: this can run in the
+        // interrupt handler, which must not allocate.
+        Kernel::queueCallbackFromISR([this, result]() { onAsyncAttemptDone(result); });
     }
     eastl::atomic_signal_fence(eastl::memory_order_release);
     m_done = true;
@@ -461,16 +493,24 @@ psyqo::MemoryCard::StepResult psyqo::MemoryCard::writeStep() {
 
 psyqo::MemoryCard::Error psyqo::MemoryCard::irqTransferBlocking(Action action, Port port, uint16_t sector,
                                                                 void *readBuf, const void *writeBuf) {
+    Kernel::assert(!m_userCallback, "MemoryCard: a transfer is already in progress");
     m_blocking = true;
-    m_callback = nullptr;
     startTransfer(action, port, sector, readBuf, writeBuf);
 
-    uint32_t watchdog = 0;
+    uint32_t turns = 0;
+    int lastStep = 0;
     while (!m_done) {
         eastl::atomic_signal_fence(eastl::memory_order_acquire);
-        if (++watchdog >= c_irqWatchdog) {
-            // The interrupt stopped advancing us; abort rather than hang.
-            finishTransfer(m_step <= 1 ? Error::NoCard : Error::Timeout);
+        int step = currentStep();
+        if (step != lastStep) {
+            lastStep = step;
+            turns = 0;
+        } else if (++turns >= c_stepTimeoutTurns) {
+            // The interrupt stopped advancing us; abort rather than hang. Mask
+            // it first, so that a late one cannot run during the abort.
+            CPU::IMask.clear(CPU::IRQ::Controller);
+            CPU::flushWriteQueue();
+            if (!m_done) finishTransfer(step <= 1 ? Error::NoCard : Error::Timeout);
             break;
         }
     }
@@ -792,6 +832,7 @@ void psyqo::MemoryCard::readSector(Port port, uint16_t sector, void *buffer, eas
     // each completing well within a frame. A transient failure is
     // retried internally (a safeguard behind the corrected timing) before the
     // callback fires.
+    Kernel::assert(!m_userCallback, "MemoryCard: a transfer is already in progress");
     m_blocking = false;
     m_attempt = 0;
     m_userCallback = eastl::move(callback);
@@ -810,19 +851,19 @@ void psyqo::MemoryCard::writeSector(Port port, uint16_t sector, const void *buff
         Kernel::queueCallback([callback = eastl::move(callback)]() mutable { callback(Error::BadSector); });
         return;
     }
+    Kernel::assert(!m_userCallback, "MemoryCard: a transfer is already in progress");
     m_blocking = false;
     m_attempt = 0;
     m_userCallback = eastl::move(callback);
     startAsyncAttempt(Action::Write, port, sector, nullptr, buffer);
 }
 
-// Issues one attempt of an asynchronous transfer. `m_callback` is the internal
-// per-attempt handler; the real user callback waits in `m_userCallback` and is
+// Issues one attempt of an asynchronous transfer. The end of each attempt runs
+// `onAsyncAttemptDone`; the user callback waits in `m_userCallback` and is
 // invoked only once the transfer succeeds or the retries are exhausted.
 void psyqo::MemoryCard::startAsyncAttempt(Action action, Port port, uint16_t sector, void *readBuf,
                                           const void *writeBuf) {
     m_retryAction = action;
-    m_callback = [this](Error result) { onAsyncAttemptDone(result); };
     startAsyncWhenRecovered(action, port, sector, readBuf, writeBuf);
 }
 

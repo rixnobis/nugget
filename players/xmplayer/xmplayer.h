@@ -150,6 +150,17 @@ unsigned XM_Check(const void* song);
 // block also clears SPU RAM from its base to the end.
 unsigned XM_Load(const void* song, const uint8_t* samples);
 
+// XM_Load for a program that runs the SPU itself: the samples go to spuAddress, a multiple of 16, for
+// sampleBytes rounded up to a multiple of 64, and nothing outside the song's own voices is touched, not
+// even by XM_Poll. The program keeps SPU_CTRL (it has to be on), the main volume and the reverb unit, and
+// keeps its own sounds off voices 0 to XM_Channels - 1. The song's reverb setup and its reverb, noise and
+// pitch modulation flags are ignored.
+unsigned XM_LoadShared(const void* song, const uint8_t* samples, uint32_t spuAddress);
+
+// The playing song has been copied to another place in memory, 4-bytes aligned: carry on from there. No
+// XM_Poll may run between the copy and this call. The old copy can be freed afterwards.
+void XM_Relocate(const void* song);
+
 // Call this at the rate given by XM_hblanks to play.
 void XM_Poll(void);
 
@@ -158,7 +169,8 @@ void XM_SetMusicVolume(uint32_t volume);
 
 // Plays a note from the song's instruments on a voice the song doesn't use. Instrument is 1-based,
 // note is 1 (C-0) to 96, volume is 0 to 64, and is not affected by the music volume.
+// Takes about 0.3 ms, most of it waiting for the SPU to see the key-on.
 void XM_PlaySoundEffect(unsigned voice, unsigned instrument, unsigned note, unsigned volume);
 
-// Resets the SPU and silences everything.
+// Resets the SPU and silences everything; after XM_LoadShared, only the song's voices.
 void XM_Silence(void);

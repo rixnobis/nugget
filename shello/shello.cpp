@@ -41,6 +41,7 @@ SOFTWARE.
 #include "common/hardware/dma.h"
 #include "common/hardware/hwregs.h"
 #include "common/hardware/pcsxhw.h"
+#include "common/hardware/sio.h"
 #include "common/psxlibc/setjmp.h"
 #include "common/syscalls/syscalls.h"
 #include "psyqo/application.hh"
@@ -51,10 +52,16 @@ SOFTWARE.
 #include "psyqo/primitives/misc.hh"
 #include "psyqo/primitives/quads.hh"
 #include "psyqo/scene.hh"
+#ifdef SHELLO_EXTRAS
+#include "shello/cardscene.hh"
+#include "shello/pads.hh"
+#include "shello/playerscene.hh"
+#endif
 #include "shello/cdcheck.hh"
 #include "shello/fixedmath.hh"
 #include "shello/hull.hh"
 #include "shello/sound.hh"
+#include "shello/text.hh"
 
 using namespace shello;
 
@@ -85,6 +92,7 @@ class Shell final : public psyqo::Application {
     psyqo::Trig<24> m_trig;
     Sound m_sound;
     CDChecker m_checker;
+    Text m_text;
     unsigned m_fps = 60;
     struct JmpBuf m_exitJmpBuf;
 };
@@ -170,6 +178,12 @@ class MainScene final : public psyqo::Scene {
     int m_bootFrames = 0;
     bool m_wasError = false;
     bool m_wasSuccess = false;
+    CDChecker::Failure m_failure = CDChecker::Failure::None;
+
+    // How far the cube has moved out of the way of the text: 0 when it fills
+    // the screen, LAYOUT_TEXT when it sits, small, above the message.
+    static constexpr int LAYOUT_TEXT = 64;
+    int m_layout = 0;
 
     // --- lerp engine -------------------------------------------------------
     // The original keyframes colours and rotation speeds with a tiny lerp
@@ -210,26 +224,69 @@ class MainScene final : public psyqo::Scene {
     void calculateFrame();
     void facesSort(unsigned *faces, int count);
     void render();
+    void renderFailure();
+    psyqo::Vertex project(const Vec2 &v) const;
 };
 
 Shell g_shell;
 MainScene g_mainScene;
+#ifdef SHELLO_EXTRAS
+Pads g_pads;
+CardScene g_cardScene(g_shell.m_text, g_pads, g_shell.m_checker);
+PlayerScene g_playerScene(g_shell.m_text, g_pads, g_shell.m_checker, g_shell.m_sound);
+#endif
+
+struct Message {
+    const char *title;
+    const char *lines[2];
+};
+
+// 20 characters at most for a title, 36 for a line, so everything stays in the
+// part of the picture every TV shows.
+Message messageFor(CDChecker::Failure failure) {
+    using Failure = CDChecker::Failure;
+    switch (failure) {
+        case Failure::None:
+            break;
+        case Failure::Drive:
+            return {"CD DRIVE ERROR", {"The drive does not answer.", "Turn the console off and on again."}};
+        case Failure::LidOpen:
+            return {"LID OPEN", {"Put a disc in, then close the lid.", nullptr}};
+        case Failure::NoDisc:
+            return {"NO DISC", {"Open the lid, put a PlayStation", "disc in, and close it."}};
+        case Failure::Audio:
+            return {"MUSIC CD", {"This disc has music on it, no game.", nullptr}};
+        case Failure::Unlicensed:
+            return {"DISC REFUSED", {"This console does not read this", "disc: it has no PlayStation license."}};
+        case Failure::Unreadable:
+            return {"UNREADABLE DISC", {"It may be dirty, scratched,", "or upside down."}};
+        case Failure::NotAGame:
+            return {"NOT A GAME DISC", {"There is no PlayStation program", "on this disc."}};
+        case Failure::NoBootLine:
+            return {"BROKEN GAME DISC", {"SYSTEM.CNF does not say which", "program to start."}};
+        case Failure::MissingProgram:
+            return {"BROKEN GAME DISC", {"This program is not on the disc:", nullptr}};
+    }
+    return {"", {nullptr, nullptr}};
+}
+
+}  // namespace
 
 // Project an 8.24 screen-space point to integer GPU coordinates. The shell
 // scales by 128 (>>17 of an 8.24 unit) and centres the 640x480 frame. The
 // aspect correction below works out to identity at 640x480 but is kept to
-// mirror the original arithmetic exactly.
-psyqo::Vertex project(const Vec2 &v) {
+// mirror the original arithmetic exactly. With a message on screen, the cube
+// goes to 40% of its size, centred 140 lines down.
+psyqo::Vertex MainScene::project(const Vec2 &v) const {
     int32_t x = v.x.raw() >> 17;
     int32_t y = v.y.raw() >> 17;
     y = y * HEIGHT * 4 / (WIDTH * 3);
+    const int32_t scale = LAYOUT_TEXT * 5 - m_layout * 3;
     psyqo::Vertex r;
-    r.x = int16_t(x + WIDTH / 2);
-    r.y = int16_t(y + HEIGHT / 2);
+    r.x = int16_t(x * scale / (LAYOUT_TEXT * 5) + WIDTH / 2);
+    r.y = int16_t(y * scale / (LAYOUT_TEXT * 5) + HEIGHT / 2 - m_layout * 100 / LAYOUT_TEXT);
     return r;
 }
-
-}  // namespace
 
 void Shell::prepare() {
     // Region detection mirrors the BIOS: 'E' in the kernel header marks PAL.
@@ -244,10 +301,18 @@ void Shell::prepare() {
     gpu().initialize(config);
 
     m_checker.prepare(gpu());
+#ifdef SHELLO_EXTRAS
+    g_cardScene.prepare(gpu());
+    g_pads.prepare();
+#endif
     m_sound.init(gpu());
 }
 
 void Shell::createScene() {
+    m_text.init(gpu());
+#ifdef SHELLO_EXTRAS
+    g_cardScene.init();
+#endif
     pushScene(&g_mainScene);
     m_checker.start();
 }
@@ -267,12 +332,15 @@ void Shell::requestBoot() {
     // leaves it on FIFO).
     DICR = DICR & 0x00bf0000;
     GPU_STATUS = 0x04000000;
+    // The pads and the memory cards: a reset, which also takes the interrupt away.
+    SIOS[0].ctrl = SIO_CTRL_IR;
     // psyqo turns on the emulator's kernel checker; the game must not inherit it.
     pcsx_checkKernel(0);
     syscall_longjmp(&m_exitJmpBuf, 1);
 }
 
 void MainScene::start(StartReason reason) {
+    if (reason == StartReason::Resume) return;
     m_quarterSecLerpSpeed = 4 * ONE_I / g_shell.m_fps;
     m_bg = m_fg = m_blackCol = c_black;
     initLerps();
@@ -513,6 +581,40 @@ void MainScene::render() {
     }
 
     g_shell.gpu().chain(ot);
+
+    if (m_layout != 0) renderFailure();
+}
+
+void MainScene::renderFailure() {
+    auto &text = g_shell.m_text;
+    text.begin(g_shell.gpu());
+    const auto message = messageFor(m_failure);
+    const auto color = lerp(m_bg, m_fg, m_layout * 256 / LAYOUT_TEXT);
+    const auto title = lerp(m_bg, c_white, m_layout * 256 / LAYOUT_TEXT);
+    text.printCentred(message.title, 236, 4, title);
+    int y = 308;
+    for (auto line : message.lines) {
+        if (line) text.printCentred(line, y, 2, color);
+        y += 36;
+    }
+    if (m_failure == CDChecker::Failure::MissingProgram) {
+        char path[37];
+        const char *from = g_shell.m_checker.bootPath();
+        unsigned i = 0;
+        for (; from[i] && (i < sizeof(path) - 1); i++) path[i] = from[i];
+        path[i] = 0;
+        text.printCentred(path, 344, 2, title);
+    }
+    if ((m_failure != CDChecker::Failure::Drive) && (m_failure != CDChecker::Failure::LidOpen) &&
+        (m_failure != CDChecker::Failure::NoDisc)) {
+        text.printCentred("Open the lid to change discs.", 384, 2, color);
+    }
+#ifdef SHELLO_EXTRAS
+    if (g_pads.connected()) {
+        const bool music = m_failure == CDChecker::Failure::Audio;
+        text.printCentred(music ? "X: play   START: memory cards" : "START: memory cards", 420, 2, color);
+    }
+#endif
 }
 
 void MainScene::frame() {
@@ -544,21 +646,40 @@ void MainScene::frame() {
         m_wasError = true;
         g_shell.m_sound.scheduleError();
         startLerp(LERP_TO_ERROR);
-        pcsx_message("Invalid disc inserted, or no disc.\nUse File->Open ISO to insert a valid PlayStation disc.");
+        pcsx_message(
+            "This disc can't be started, or there is no disc.\nUse File->Open ISO to insert a valid PlayStation disc.");
     } else if (isSuccess && !m_wasSuccess) {
         m_wasSuccess = true;
-        if (!g_shell.m_checker.isAudio()) {
-            m_scheduleBoot = 1;
-        } else {
-            // todo: play audio cd
-        }
+        m_scheduleBoot = 1;
     } else if (!isError && m_wasError) {
         m_wasError = false;
         g_shell.m_sound.scheduleIdle();
         startLerp(LERP_TO_IDLE);
     }
 
+    // The intro spin has the screen to itself. The last message stays while its
+    // text fades out.
+    if (isError && (m_phase != 0)) {
+        m_failure = g_shell.m_checker.failure();
+        if (m_layout < LAYOUT_TEXT) m_layout += 2;
+    } else if (m_layout > 0) {
+        m_layout -= 2;
+    }
+
     render();
+
+#ifdef SHELLO_EXTRAS
+    const auto pushed = g_pads.pushed();
+    if (isError && (m_layout != 0)) {
+        using Button = Pads::Button;
+        if (pushed & Pads::bit(Button::Start)) {
+            pushScene(&g_cardScene);
+        } else if ((m_failure == CDChecker::Failure::Audio) &&
+                   (pushed & (Pads::bit(Button::Cross) | Pads::bit(Button::Circle)))) {
+            pushScene(&g_playerScene);
+        }
+    }
+#endif
 }
 
 int main() {

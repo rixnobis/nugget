@@ -95,8 +95,9 @@ class SPU {
      * @param dataSize The number of bytes to transfer. Must be a non-zero
      * multiple of `ADPCM_BLOCK_SIZE`.
      * @param blockSize The DMA block size in bytes, or 0 to pick the largest
-     * one dividing `dataSize`. Must be a multiple of 4 and no larger than
-     * `MAX_DMA_BLOCK_SIZE`.
+     * one dividing `dataSize`. Must be a multiple of 4, no larger than
+     * `MAX_DMA_BLOCK_SIZE`, and divide `dataSize` into at most 65535 blocks:
+     * 4 and 8 are too small for a transfer of the whole sound RAM.
      */
     static void dmaWrite(uint32_t spuAddress, const void* ramAddress, size_t dataSize, size_t blockSize = 0);
 
@@ -134,8 +135,24 @@ class SPU {
      * byte aligned and within `SOUND_RAM_SIZE`.
      * @param config The volume, sample rate and ADSR settings to use.
      * @param hardCut Whether to key the channel off before keying it back on.
+     *
+     * @details Any number of channels can be started in a row. A channel that
+     * was started less than 2 scanlines earlier can start over when the next
+     * one is started. Starting the same channel again within 6 scanlines waits
+     * until they have passed. Call it from the main loop or from interrupt
+     * handlers, not from both.
      */
     static void playADPCM(uint8_t channelId, uint32_t spuRamAddress, const ChannelPlaybackConfig& config, bool hardCut);
+
+    /**
+     * @brief Finds a channel that isn't playing anything.
+     *
+     * @details A channel counts as busy once `playADPCM` has started it, and is
+     * free again when its envelope is at 0. Slow attacks are the exception: one
+     * that takes more than 6 scanlines to leave 0 looks free until it does.
+     *
+     * @return The channel, or `NO_FREE_CHANNEL`.
+     */
     static uint32_t getNextFreeChannel();
 
     static constexpr uint32_t NO_FREE_CHANNEL = 0xffffffff;

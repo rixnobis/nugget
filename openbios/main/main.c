@@ -55,11 +55,11 @@ SOFTWARE.
 #include "openbios/shell/shell.h"
 #include "openbios/tty/tty.h"
 
-static void boot(char *systemCnfPath, char *binaryPath);
+static void boot(char *systemCnfPath, char *binaryPath, int warm);
 
-void bootThunk() {
+static void bootFromDisc(int warm) {
 #ifdef OPENBIOS_BOOT_MODE_NO_CDROM
-    boot(NULL, NULL);
+    boot(NULL, NULL, warm);
 #else
     char binaryPath[80];
     char systemCnfPath[80];
@@ -68,8 +68,32 @@ void bootThunk() {
     strcat(systemCnfPath, "SYSTEM.CNF;1");
     strcpy(binaryPath, "cdrom:");
     strcat(binaryPath, "PSX.EXE;1");
-    boot(systemCnfPath, binaryPath);
+    boot(systemCnfPath, binaryPath, warm);
 #endif
+}
+
+void bootThunk() { bootFromDisc(0); }
+
+static __attribute__((noreturn, used)) void warmBootMain() {
+    bootFromDisc(1);
+    __builtin_unreachable();
+}
+
+// A0:A0. Restarts the kernel and starts the same file again, without the shell
+// and without reading SYSTEM.CNF: the table sizes are those of the last SetConf.
+// Called by programs that want to start over, from any stack; the kernel goes
+// back to its own, out of the way of what it is about to load.
+void warmBoot() {
+    enterCriticalSection();
+    __asm__ volatile(
+        "la   $sp, __sp\n"
+        "move $fp, $sp\n"
+        "la   $t0, %0\n"
+        "jr   $t0\n"
+        "nop\n"
+        :
+        : "i"(warmBootMain));
+    __builtin_unreachable();
 }
 
 #ifdef OPENBIOS_INSTALL_TTY_CONSOLE
@@ -115,13 +139,14 @@ struct Configuration {
     void *stackBase;
 };
 
-static struct Configuration s_configuration;
+// getConfiguration(), in assembly, is the only reader of some of it.
+static __attribute__((used)) struct Configuration s_configuration;
 extern const struct Configuration g_defaultConfiguration;
 
 static void initHandlersArray(int priorities) {
     unsigned size = priorities * sizeof(struct HandlersStorage);
     struct HandlersStorage *ptr = syscall_kmalloc(size);
-    if (!ptr) return;
+    if (!ptr || (ptr == (struct HandlersStorage *)-1)) return;
     psxbzero(ptr, size);
     __globals.handlersArray = ptr;
     __globals.handlersArraySize = size;
@@ -183,7 +208,10 @@ static void findWordItem(const char *systemCnf, void *item_, const char *name) {
     int started = 0;
     while (1) {
         c = *systemCnf++;
+        if (((c == '\r') || (c == '\n')) && !started) return;
         if (isspace(c) && !started) continue;
+        // Without a digit there is no number, and the default stays.
+        if (!isxdigit(c) && !started) return;
         started = 1;
         if (isxdigit(c)) {
             value <<= 4;
@@ -194,10 +222,10 @@ static void findWordItem(const char *systemCnf, void *item_, const char *name) {
                 value |= c - 'a' + 10;
             }
         } else {
-            if ((c == 0) || isspace(c)) {
-                *item = value;
-                psxprintf("%s\t%08x\n", name, value);
-            }
+            // Anything else ends the number, as in the retail kernels: Namco
+            // Tennis Smash Court (Europe) has "EVENT = 10H".
+            *item = value;
+            psxprintf("%s\t%08x\n", name, value);
             return;
         }
     }
@@ -247,7 +275,13 @@ static void findStringItem(const char *systemCnf, char *const binaryPath, char *
 }
 
 static void loadSystemCnf(const char *systemCnf, struct Configuration *configuration, char *binaryPath) {
-    memset(configuration, 0, sizeof(struct Configuration));
+    // The retail kernels start from 0 for all three. Without events they then
+    // wait for the drive forever, and without threads the registers get saved
+    // to memory that is still free.
+    configuration->eventsCount = g_defaultConfiguration.eventsCount;
+    configuration->taskCount = g_defaultConfiguration.taskCount;
+    // 0 leaves the stack where the kernel has it.
+    configuration->stackBase = NULL;
     *binaryPath = 0;
     char *cmdLine = (char *)0x180;
 
@@ -259,20 +293,24 @@ static void loadSystemCnf(const char *systemCnf, struct Configuration *configura
 }
 #endif
 
+// The memory the retail kernel uses for this, so that its tables end up at the
+// same addresses. Nothing is linked there: see kseg0 in psx-bios.ld.
 #define HEAP_SIZE 0x2000
-static uint8_t s_heap[HEAP_SIZE];
+#define HEAP_BASE ((void *)0xa000e000)
 
-static void kernelSetup() {
+// Returns 0 if the tables did not fit.
+static int kernelSetup() {
     psxprintf("KERNEL SETUP!\n");
-    syscall_kernInitheap(s_heap, HEAP_SIZE);
+    syscall_kernInitheap(HEAP_BASE, HEAP_SIZE);
 
     initHandlersArray(4);
     syscall_enqueueSyscallHandler(0);
     syscall_enqueueIrqHandler(3);
-    initEvents(s_configuration.eventsCount);
-    initThreads(1, s_configuration.taskCount);
+    if (!initEvents(s_configuration.eventsCount) && s_configuration.eventsCount) return 0;
+    if (!initThreads(1, s_configuration.taskCount)) return 0;
     syscall_enqueueRCntIrqs(1);
     initializeCDRomHandlersAndEvents();
+    return 1;
 }
 
 void *__attribute__((long_call)) fastMemset(void *ptr, int value, size_t num);
@@ -380,7 +418,36 @@ static void printBoardConfiguration() {
 #endif
 }
 
-static void boot(char *systemCnfPath, char *binaryPath) {
+#ifndef OPENBIOS_BOOT_MODE_NO_CDROM
+// Sets s_configuration and s_binaryPath from SYSTEM.CNF, or to the defaults.
+static void loadConfiguration(const char *systemCnfPath, const char *binaryPath) {
+    SETJMPFATAL(0x386);
+    POST = 9;
+    SETJMPFATAL(0x387);
+    int fd = syscall_open(systemCnfPath, PSXF_READ);
+    if (fd < 0) {
+        SETJMPFATAL(0x391);
+        *((uint32_t *)0x00000180) = 0;
+        s_configuration = g_defaultConfiguration;
+        strcpy(s_binaryPath, binaryPath);
+    } else {
+        psxprintf("setup file    : %s\n", systemCnfPath);
+        SETJMPFATAL(0x38f);
+        int sysCnfSize = syscall_read(fd, g_readBuffer, 2048);
+        if (sysCnfSize == 0) {
+            s_configuration = g_defaultConfiguration;
+            strcpy(s_binaryPath, binaryPath);
+        } else {
+            g_readBuffer[sysCnfSize] = 0;
+            syscall_close(fd);
+            SETJMPFATAL(0x390);
+            loadSystemCnf(g_readBuffer, &s_configuration, s_binaryPath);
+        }
+    }
+}
+#endif
+
+static void boot(char *systemCnfPath, char *binaryPath, int warm) {
     POST = 1;
     writeCOP0Status(readCOP0Status() & ~0x401);
     muteSpu();
@@ -390,6 +457,15 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     // copyDataAndInitializeBSS(), as it is by far the slowest part of the
     // initialization sequence.
     clearWatchdog();
+    // A warm boot keeps these two, which are about to be cleared.
+    struct Configuration configuration = s_configuration;
+#ifndef OPENBIOS_BOOT_MODE_NO_CDROM
+    char previousBinaryPath[sizeof(s_binaryPath)];
+    if (warm) {
+        strcpy(previousBinaryPath, s_binaryPath);
+        binaryPath = previousBinaryPath;
+    }
+#endif
     copyDataAndInitializeBSS();
     POST = 3;
     clearWatchdog();
@@ -429,9 +505,9 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     printBoardConfiguration();
     POST = 6;
     muteSpu();
-    s_configuration = g_defaultConfiguration;
+    s_configuration = warm ? configuration : g_defaultConfiguration;
     psxprintf("KERNEL SETUP!\n");
-    syscall_kernInitheap(s_heap, HEAP_SIZE);
+    syscall_kernInitheap(HEAP_BASE, HEAP_SIZE);
     initHandlersArray(4);
     syscall_enqueueSyscallHandler(0);
     syscall_enqueueIrqHandler(3);
@@ -465,7 +541,7 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     installSio1Tty();
     monitorMain();
 #endif
-    startShell(7);
+    if (!warm) startShell(7);
 
 #ifndef OPENBIOS_BOOT_MODE_NO_CDROM
     POST = 8;
@@ -476,35 +552,17 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     // See the note about hooks in main().
     runExp1PostHook();
     psxprintf("\nBOOTSTRAP LOADER\n");
-    SETJMPFATAL(0x386);
-    POST = 9;
-    SETJMPFATAL(0x387);
-    int fd = syscall_open(systemCnfPath, PSXF_READ);
-    if (fd < 0) {
-        SETJMPFATAL(0x391);
-        *((uint32_t *)0x00000180) = 0;
-        s_configuration = g_defaultConfiguration;
+    if (warm) {
         strcpy(s_binaryPath, binaryPath);
     } else {
-        psxprintf("setup file    : %s\n", systemCnfPath);
-        SETJMPFATAL(0x38f);
-        int sysCnfSize = syscall_read(fd, g_readBuffer, 2048);
-        if (sysCnfSize == 0) {
-            s_configuration = g_defaultConfiguration;
-            strcpy(s_binaryPath, binaryPath);
-        } else {
-            g_readBuffer[sysCnfSize] = 0;
-            syscall_close(fd);
-            SETJMPFATAL(0x390);
-            loadSystemCnf(g_readBuffer, &s_configuration, s_binaryPath);
-        }
+        loadConfiguration(systemCnfPath, binaryPath);
+        SETJMPFATAL(0x388);
+        kernelSetup();
     }
-    SETJMPFATAL(0x388);
-    kernelSetup();
     psxprintf("boot file     : %s\n", s_binaryPath);
     SETJMPFATAL(0x389);
     zeroUserMemoryUntilStack();
-    handOffSpu();
+    if (!warm) handOffSpu();
     if (!loadExe(s_binaryPath, &s_binaryInfo)) fatal(0x38a);
     psxprintf("EXEC:PC0(%08x)  T_ADDR(%08x)  T_SIZE(%08x)\n", s_binaryInfo.pc, s_binaryInfo.text_addr,
               s_binaryInfo.text_size);
@@ -522,14 +580,49 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     fatal(0x38c);
 }
 
+// Rebuilds the kernel's tables with the new sizes. Everything allocated from
+// the kernel's memory is gone: events, threads other than the caller, which
+// becomes thread 0, and handlers. The stack pointer is only recorded.
+// Tables that do not fit in the kernel's memory leave the sizes as they were,
+// where the retail kernel crashes.
 void setConfiguration(int eventsCount, int taskCount, void *stackBase) {
+    if ((eventsCount < 0) || (eventsCount > HEAP_SIZE) || (taskCount < 1) || (taskCount > HEAP_SIZE)) return;
+    struct Configuration previous = s_configuration;
     s_configuration.taskCount = taskCount;
     s_configuration.eventsCount = eventsCount;
     s_configuration.stackBase = stackBase;
+    // The exception handler saves the registers in the memory that is being
+    // handed out again. initializeCDRomHandlersAndEvents(), the last step,
+    // turns interrupts back on, whatever they were on entry.
+    enterCriticalSection();
+    if (kernelSetup()) return;
+    s_configuration = previous;
+    kernelSetup();
 }
 
-void getConfiguration(int *eventsCount, int *taskCount, void **stackBase) {
-    *stackBase = s_configuration.stackBase;
-    *eventsCount = s_configuration.eventsCount;
-    *taskCount = s_configuration.taskCount;
-}
+// void getConfiguration(int *eventsCount, int *taskCount, void **stackBase);
+// Some games find s_configuration in the operands of the first two
+// instructions here, and write to it themselves: Spec Ops: Airborne Commando
+// does. They expect the address of stackBase there, and the other two values
+// in the two words before it, as in the retail kernels.
+__asm__(
+    "    .pushsection .text.getConfiguration, \"ax\", @progbits\n"
+    "    .set push\n"
+    "    .set noreorder\n"
+    "    .align 2\n"
+    "    .global getConfiguration\n"
+    "    .type getConfiguration, @function\n"
+    "getConfiguration:\n"
+    "    lui   $t6, %hi(s_configuration + 8)\n"
+    "    lw    $t6, %lo(s_configuration + 8)($t6)\n"
+    "    lui   $t7, %hi(s_configuration)\n"
+    "    sw    $t6, 0($a2)\n"
+    "    addiu $t7, %lo(s_configuration)\n"
+    "    lw    $t6, 4($t7)\n"
+    "    lw    $t7, 0($t7)\n"
+    "    sw    $t6, 0($a0)\n"
+    "    jr    $ra\n"
+    "    sw    $t7, 0($a1)\n"
+    "    .size getConfiguration, . - getConfiguration\n"
+    "    .set pop\n"
+    "    .popsection\n");

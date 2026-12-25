@@ -222,7 +222,7 @@ void psyqo::CDRomDevice::getPlaybackLocation(eastl::function<void(PlaybackLocati
     MaskedIRQ masked;
     Kernel::assert(m_locationCallback == nullptr, "CDRomDevice::getPlaybackLocation while another one is pending");
     if (m_action == nullptr) {
-        Kernel::queueCallbackFromISR([callback = eastl::move(callback)]() { callback(nullptr); });
+        Kernel::queueCallback([callback = eastl::move(callback)]() { callback(nullptr); });
         return;
     }
     m_locationCallback = eastl::move(callback);
@@ -237,7 +237,7 @@ void psyqo::CDRomDevice::getPlaybackLocation(PlaybackLocation *location,
     MaskedIRQ masked;
     Kernel::assert(m_locationCallback == nullptr, "CDRomDevice::getPlaybackLocation while another one is pending");
     if (m_action == nullptr) {
-        Kernel::queueCallbackFromISR([callback = eastl::move(callback)]() { callback(nullptr); });
+        Kernel::queueCallback([callback = eastl::move(callback)]() { callback(nullptr); });
         return;
     }
     m_locationCallback = eastl::move(callback);
@@ -260,7 +260,11 @@ psyqo::CDRomDevice::PlaybackLocation *psyqo::CDRomDevice::ActionBase::getPending
 void psyqo::CDRomDevice::ActionBase::queueGetLocationCallback(bool success) {
     auto device = m_device;
     device->m_pendingGetLocation = false;
-    if (!success) device->m_locationPtr = nullptr;
+    if (!success) {
+        device->m_locationPtr = nullptr;
+        // The drive may still answer, after the action is gone.
+        device->m_lateReply = true;
+    }
     Kernel::queueCallbackFromISR([device]() {
         auto callback = eastl::move(device->m_locationCallback);
         callback(device->m_locationPtr);

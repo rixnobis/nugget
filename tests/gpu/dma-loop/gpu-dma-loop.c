@@ -37,7 +37,7 @@ SOFTWARE.
 #include <stdint.h>
 
 // Redux ends a looping list on its endless-loop guard, which games that build a loop on purpose
-// and edit it to get out rely on, so the three loop asserts are hardware-only under PCSX_TESTS.
+// and edit it to get out rely on, so whether the loop goes on is asserted on hardware only.
 #ifndef PCSX_TESTS
 #define PCSX_TESTS 0
 #endif
@@ -101,6 +101,7 @@ static void run(struct Run *r, unsigned words, int terminated) {
     r->dicr[0] = D2_DICR;
     r->madrChanges = 0;
     uint32_t last = r->madr[0];
+    unsigned poll = 0;
     for (int v = 1; v <= VBLANKS; v++) {
         IREG = ~1u;
         while (!(IREG & 1)) {
@@ -109,6 +110,9 @@ static void run(struct Run *r, unsigned words, int terminated) {
                 r->madrChanges++;
                 last = m;
             }
+            // A poll with a fixed period can stay in step with the walk and
+            // read the same node every time.
+            for (unsigned d = poll++ & 7; d; d--) __asm__ volatile("");
         }
         r->chcr[v] = D2_CHCR;
         r->madr[v] = D2_MADR;
@@ -152,7 +156,7 @@ CESTER_MAYBE_TEST(loopKeepsWalking, gpudmaloop,
     cester_assert_uint_gt(s_loop1.madrChanges, 0);
 )
 
-CESTER_MAYBE_TEST(loopRaisesNoDmaError, gpudmaloop,
+CESTER_TEST(loopRaisesNoDmaError, gpudmaloop,
     cester_assert_uint_eq(0, (s_loop0.dicr[VBLANKS] & 0x00008000));
     cester_assert_uint_eq(0, (s_loop1.dicr[VBLANKS] & 0x00008000));
 )

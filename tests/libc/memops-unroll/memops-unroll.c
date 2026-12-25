@@ -216,10 +216,12 @@ CESTER_BODY(
                           name, words, first, fc / 100u, fc % 100u, best, cc / 100u, cc % 100u);
     }
 
-    static void reportRate(const char *name, uint32_t ticks) {
-        uint32_t cc = (ticks * 100u + WORDS / 2) / WORDS;
+    static void reportRateN(const char *name, uint32_t words, uint32_t ticks) {
+        uint32_t cc = (ticks * 100u + words / 2) / words;
         ramsyscall_printf("  %-14s ticks=%5u  %u.%02u cyc/word\n", name, ticks, cc / 100u, cc % 100u);
     }
+
+    static void reportRate(const char *name, uint32_t ticks) { reportRateN(name, WORDS, ticks); }
 )
 
 CESTER_BEFORE_ALL(memops,
@@ -227,9 +229,9 @@ CESTER_BEFORE_ALL(memops,
     COUNTERS[2].mode = 0;
 )
 
-CESTER_AFTER_ALL(memops,
-    if (s_interruptsWereEnabled) leaveCriticalSection();
-)
+/* A table of timings with nothing asserted about it. These run after the last
+   test, from CESTER_AFTER_ALL, and are not counted as passes. */
+#define MEMOPS_PRINTOUT(name, ...) CESTER_BODY(static __attribute__((noinline)) void name(void) { __VA_ARGS__ })
 
 CESTER_BEFORE_EACH(memops, testname, testindex, )
 CESTER_AFTER_EACH(memops, testname, testindex, )
@@ -282,7 +284,7 @@ CESTER_TEST(setUnrollRam, memops,
    only thing unrolling can amortize is the loop tail itself. This is the
    control that says how much of the RAM curve is loop overhead and how much is
    the DRAM controller. */
-CESTER_TEST(setUnrollScratch, memops,
+MEMOPS_PRINTOUT(setUnrollScratch,
     uint32_t t1 = timeSet(set_u1, SCRATCH, 0);
     uint32_t t2 = timeSet(set_u2, SCRATCH, 0);
     uint32_t t4 = timeSet(set_u4, SCRATCH, 0);
@@ -298,7 +300,7 @@ CESTER_TEST(setUnrollScratch, memops,
 
 /* Does the write queue serve the uncached mirror too? If KSEG1 stores bypass
    the queue, the whole unroll argument for memset only holds for KSEG0. */
-CESTER_TEST(setUncached, memops,
+MEMOPS_PRINTOUT(setUncached,
     uint32_t c4 = timeSet(set_u4, s_dst, 0);
     uint32_t u4 = timeSet(set_u4, UNCACHED(s_dst), 0);
     uint32_t c64 = timeSet(set_u64, s_dst, 0);
@@ -309,7 +311,7 @@ CESTER_TEST(setUncached, memops,
 )
 
 /* Copy, unroll depth at fixed batch depth 8 (the shape __wrap_memcpy uses). */
-CESTER_TEST(copyUnroll, memops,
+MEMOPS_PRINTOUT(copyUnroll,
     uint32_t u8 = timeCopy(copy_b8_u8, s_dst, s_src);
     uint32_t u16 = timeCopy(copy_b8_u16, s_dst, s_src);
     uint32_t u32 = timeCopy(copy_b8_u32, s_dst, s_src);
@@ -323,7 +325,7 @@ CESTER_TEST(copyUnroll, memops,
    only thing moving is how far a load sits from the store that consumes it.
    The load shadow saturates at ~4 independent instructions, so B=4 should
    already be at the floor and B=8/B=16 should buy nothing. */
-CESTER_TEST(copyBatch, memops,
+MEMOPS_PRINTOUT(copyBatch,
     uint32_t b2 = timeCopy(copy_b2_u32, s_dst, s_src);
     uint32_t b4 = timeCopy(copy_b4_u32, s_dst, s_src);
     uint32_t b8 = timeCopy(copy_b8_u32, s_dst, s_src);
@@ -336,7 +338,7 @@ CESTER_TEST(copyBatch, memops,
 /* The small end: is a tight 2- or 4-word loop actually much worse than the
    shipped 8/8? This is the case that decides whether the unrolling is worth
    its icache footprint for short copies. */
-CESTER_TEST(copySmallUnroll, memops,
+MEMOPS_PRINTOUT(copySmallUnroll,
     uint32_t s2 = timeCopy(copy_b2_u2, s_dst, s_src);
     uint32_t s4 = timeCopy(copy_b4_u4, s_dst, s_src);
     uint32_t s8 = timeCopy(copy_b8_u8, s_dst, s_src);
@@ -350,25 +352,28 @@ CESTER_TEST(copySmallUnroll, memops,
    __wrap_memset uses a 16-byte block and __wrap_memcpy a 32-byte block, both
    chosen off the numbers above, so both should sit on the floor and not merely
    near it. Everything here is 4-aligned and a whole number of blocks, which is
-   the case those block loops exist for. */
+   the case those block loops exist for.
+
+   The asserts use the 16 KiB run. The cost per call moves with the link: when
+   the timing thunk and the routine share icache lines, every call refills them,
+   and that alone took 1 KiB of __wrap_memset from 4% to 14% over the kernel. */
 CESTER_TEST(shippedRoutines, memops,
-    uint32_t best_set = timeSet(time_set_u4_bare, s_dst, 0);
-    uint32_t best_copy = timeCopy(time_copy_b8_u8_bare, s_dst, s_src);
-    uint32_t wset = timeSetN(time_wrap_memset, s_dst, 0, WORDS * 4, 0);
-    uint32_t wcopy = timeCopyN(time_wrap_memcpy, s_dst, s_src, WORDS * 4, 0);
+    uint32_t best_set = timeSetN(time_set_u4_bare, s_bigDst, 0, BIGWORDS, 0);
+    uint32_t best_copy = timeCopyN(time_copy_b8_u8_bare, s_bigDst, s_bigSrc, BIGWORDS, 0);
+    uint32_t wset = timeSetN(time_wrap_memset, s_bigDst, 0, BIGWORDS * 4, 0);
+    uint32_t wcopy = timeCopyN(time_wrap_memcpy, s_bigDst, s_bigSrc, BIGWORDS * 4, 0);
 
     ramsyscall_printf("=== shipped routines vs best swept kernel ===\n");
-    reportRate("kernel set U=4", best_set);
-    reportRate("__wrap_memset", wset);
-    reportRate("kernel copy B8U8", best_copy);
-    reportRate("__wrap_memcpy", wcopy);
+    reportRateN("kernel set U=4", BIGWORDS, best_set);
+    reportRateN("__wrap_memset", BIGWORDS, wset);
+    reportRateN("kernel copy B8U8", BIGWORDS, best_copy);
+    reportRateN("__wrap_memcpy", BIGWORDS, wcopy);
 
-    /* A block loop that has fallen off its floor shows up as a double-digit
-       percentage here, so 12% is loose enough not to flake on the head/tail
-       handling the bare kernels do not have and tight enough to catch a
-       regression to the next depth down. */
-    cester_assert_true(wset <= best_set + best_set / 8u);
-    cester_assert_true(wcopy <= best_copy + best_copy / 8u);
+    /* 1/32 is above the cost per call at this size (1% for memset with the
+       lines shared) and below the step to the next depth down (5% for memcpy,
+       21% for memset). */
+    cester_assert_true(wset <= best_set + best_set / 32u);
+    cester_assert_true(wcopy <= best_copy + best_copy / 32u);
 )
 
 /* Settling: the same shipped-vs-bare pairs at both ends of the length axis, so
@@ -377,7 +382,7 @@ CESTER_TEST(shippedRoutines, memops,
    into one 1 KiB figure. Both sides go through identical time_* thunks. n=8 is
    the smallest length that is a whole number of blocks for both bare kernels
    (8 words for copy, 4 for set), so both sides move the same bytes. */
-CESTER_TEST(shippedSettling, memops,
+MEMOPS_PRINTOUT(shippedSettling,
     static const uint32_t lens[] = { 8, BIGWORDS };
     ramsyscall_printf("=== shipped vs bare thunk, n=8 and n=%d (raw ticks, min8) ===\n", BIGWORDS);
     for (unsigned i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
@@ -404,7 +409,7 @@ CESTER_TEST(shippedSettling, memops,
    per-call fill cost and code PLACEMENT can move a number between builds. min-over-8 warms it. Printing the
    cold first run beside the min is what turns that into a number instead of an
    assumption. */
-CESTER_TEST(bufferSizeAndIcache, memops,
+MEMOPS_PRINTOUT(bufferSizeAndIcache,
     uint32_t f;
     ramsyscall_printf("=== buffer size and cold-vs-warm ===\n");
 
@@ -439,7 +444,7 @@ CESTER_TEST(bufferSizeAndIcache, memops,
    The B4U4-vs-B8U8 comparison in the last two columns is NOT placement-immune -
    two different kernels at two different addresses - so read it for its shape
    and not for a crossover length. See the calibration note at the top. */
-CESTER_TEST(coldCrossover, memops,
+MEMOPS_PRINTOUT(coldCrossover,
     static const uint32_t lens[] = { 8, 16, 32, 64, 128, 256, 512 };
     ramsyscall_printf("=== cold cost per call, B4U4 vs B8U8 (icache evicted between) ===\n");
     for (unsigned i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
@@ -455,6 +460,18 @@ CESTER_TEST(coldCrossover, memops,
         ramsyscall_printf("  n=%4u  B8U8 cold=%5u warm=%5u (+%u%%)   B4U4 cold=%5u warm=%5u (+%u%%)\n",
                           n, c8, w8, pct8, c4, w4, pct4);
     }
+)
+
+CESTER_AFTER_ALL(memops,
+    setUnrollScratch();
+    setUncached();
+    copyUnroll();
+    copyBatch();
+    copySmallUnroll();
+    shippedSettling();
+    bufferSizeAndIcache();
+    coldCrossover();
+    if (s_interruptsWereEnabled) leaveCriticalSection();
 )
 
 CESTER_OPTIONS(

@@ -28,8 +28,7 @@ SOFTWARE.
  *
  * These tests probe the PS1's 4KB direct-mapped i-cache from real hardware.
  * All cache manipulation runs from KSEG1 (uncached) to avoid Heisenberg
- * effects. All seventeen pass on SCPH-7001 and SCPH-1001; the first twelve
- * also pass on SCPH-5501.
+ * effects.
  *
  * The i-cache has 256 lines of 4 words (16 bytes) each. Each line stores:
  *   - 4 code words (32 bits each)
@@ -202,6 +201,58 @@ CESTER_BODY(
         out[2] = fn();  /* should get 2 (fresh from RAM) */
     }
 
+    /* Fill words 0 and 1, put new code in RAM, enter at `word`. out: valid bits before and after, then the code words. */
+    static __attribute__((noinline)) void late_entry_seq(uint32_t word, uint32_t *out) {
+        volatile uint32_t *unc = (volatile uint32_t *)TEST_BASE_UNC;
+        KSEG0_FN(TEST_BASE)();
+        icache_write_tag(TEST_BASE, 0x3);
+        for (int i = 0; i < 4; i++) unc[i] = i == (int)word ? MIPS_JR_RA : 0x34000000 | i;
+        icache_read_tag_line(TEST_BASE, s_tagbuf);
+        out[0] = s_tagbuf[0];
+        KSEG0_FN(TEST_BASE + word * 4)();
+        icache_read_tag_line(TEST_BASE, s_tagbuf);
+        out[1] = s_tagbuf[0];
+        icache_read_code_line(TEST_LINE, &out[2]);
+    }
+
+    /* Fill the line through `first`, change the code in RAM, run it through
+       `second` and then through `first` again. */
+    static __attribute__((noinline)) void alias_seq(uint32_t first, uint32_t second, uint32_t *out) {
+        volatile uint32_t *unc = (volatile uint32_t *)TEST_BASE_UNC;
+        out[0] = KSEG0_FN(first)();
+        unc[0] = 0x24020002;  /* addiu $v0, $zero, 2 (only in RAM) */
+        out[1] = KSEG0_FN(second)();
+        icache_read_tag_line(second, s_tagbuf);
+        out[2] = s_tagbuf[0];
+        out[3] = KSEG0_FN(first)();
+    }
+
+    /* out: tag of the line before and after running a jr $ra in the ROM, then
+       the code words, which hold another pattern before the run. */
+    static __attribute__((noinline)) void rom_seq(uint32_t addr, uint32_t *out) {
+        icache_flush_all_tags();
+        for (int i = 0; i < 4; i++) icache_write_code_word(CACHE_LINE_INDEX(addr) * 4 + i, 0xdead0000 | i);
+        icache_read_tag_line(addr, s_tagbuf);
+        out[0] = s_tagbuf[0];
+        KSEG0_FN(addr)();
+        icache_read_tag_line(addr, s_tagbuf);
+        out[1] = s_tagbuf[0];
+        icache_read_code_line(CACHE_LINE_INDEX(addr), &out[2]);
+    }
+
+    /* Cycles for two calls in a row, the first behind an empty cache. */
+    static __attribute__((noinline)) void rom_time_seq(uint32_t addr, uint32_t *out) {
+        uint32_t mode = HW_U16(0xbf801124) & 0x3ff;
+        HW_U16(0xbf801124) = 0;
+        icache_flush_all_tags();
+        for (int i = 0; i < 2; i++) {
+            uint32_t start = HW_U16(0xbf801120);
+            KSEG0_FN(addr)();
+            out[i] = (HW_U16(0xbf801120) - start) & 0xffff;
+        }
+        HW_U16(0xbf801124) = mode;
+    }
+
     static __attribute__((noinline)) void ram_writes_seq(uint32_t *out) {
         volatile uint32_t *unc = (volatile uint32_t *)TEST_BASE_UNC;
         KSEG0_FN(TEST_BASE)();
@@ -330,6 +381,102 @@ CESTER_BODY(
         icache_read_tag_line(addr, s_tagbuf);
         out[4] = s_tagbuf[0];
         out[5] = fn();  /* cached line: 2; fresh RAM: 1 */
+    }
+
+    /* For the channels that read from a device. Three i-cache lines from
+       DMA_GPU on: the first sets $v0 to 1, the second to 2, the third
+       returns. The DMA writes the second one. */
+#define DEV_SLOT (DMA_GPU + 4)
+#define DMA_REG(ch, off) HW_U32(0x1f801080 + (ch) * 16 + (off))
+    static void dev_routine(void) {
+        volatile uint32_t *unc = (volatile uint32_t *)((uint32_t)s_dmaArea | 0x20000000);
+        for (int i = 0; i < 12; i++) unc[DMA_GPU + i] = MIPS_NOP;
+        unc[DMA_GPU] = 0x24020001;      /* addiu $v0, $zero, 1 */
+        unc[DEV_SLOT] = 0x24020002;     /* addiu $v0, $zero, 2 */
+        unc[DMA_GPU + 8] = MIPS_JR_RA;
+        icache_flush_all_tags();
+    }
+
+    /* out: [0] result before, [1] tag before, [2] RAM word 0 after, [3] DMA
+       done, [4] tag after, [5] result after, [6] cached word 0 after. The
+       routine is only called again when its line is still the cached one:
+       what the DMA wrote may not be code. */
+    static __attribute__((noinline)) void dev_seq(uint32_t ch, uint32_t bcr, uint32_t chcr, uint32_t *out) {
+        volatile uint32_t *unc = (volatile uint32_t *)((uint32_t)s_dmaArea | 0x20000000);
+        uint32_t addr = (uint32_t)&s_dmaArea[DEV_SLOT];
+        int (*fn)(void) = KSEG0_FN(&s_dmaArea[DMA_GPU]);
+        out[0] = fn();
+        icache_read_tag_line(addr, s_tagbuf);
+        out[1] = s_tagbuf[0];
+        uint32_t dpcr = DPCR;
+        DPCR = dpcr | (8 << (4 * ch));
+        DMA_REG(ch, 0) = addr & 0x1fffffff;
+        DMA_REG(ch, 4) = bcr;
+        DMA_REG(ch, 8) = chcr;
+        int n = 0;
+        while ((DMA_REG(ch, 8) & 0x01000000) && n < 100000) n++;
+        out[3] = n < 100000;
+        DPCR = dpcr;
+        out[2] = unc[DEV_SLOT];
+        icache_read_tag_line(addr, s_tagbuf);
+        out[4] = s_tagbuf[0];
+        icache_read_code_line(CACHE_LINE_INDEX(addr), s_codebuf);
+        out[6] = s_codebuf[0];
+        out[5] = out[4] == out[1] ? fn() : 0;
+    }
+
+    static int dev_after_flush(void) {
+        icache_flush_all_tags();
+        return KSEG0_FN(&s_dmaArea[DMA_GPU])();
+    }
+
+    static void dev_print(const char *name) {
+        ramsyscall_printf("=== %s overwrite, no flush ===\n", name);
+        ramsyscall_printf("Before DMA:        %ld (expect 2)\n", s_results[0]);
+        ramsyscall_printf("DMA done:          %ld, RAM %08lx (was 24020002)\n", s_results[3], s_results[2]);
+        ramsyscall_printf("Tag before/after:  %08lx %08lx (match 1 before)\n", s_results[1], s_results[4]);
+        ramsyscall_printf("Cached word:       %08lx (expect 24020002)\n", s_results[6]);
+        ramsyscall_printf("After DMA:         %ld (expect 2)\n", s_results[5]);
+    }
+
+    static void mdec_put(uint32_t w) {
+        int n = 0;
+        while ((HW_U32(0x1f801824) & 0x40000000) && n < 100000) n++;
+        HW_U32(0x1f801820) = w;
+    }
+
+    /* A black 8bit picture waits in the MDEC: every output word is 0. */
+    static void mdec_black(void) {
+        static const uint32_t scale[8] = {
+            0x5a825a82, 0x5a825a82, 0x5a825a82, 0x5a825a82, 0x6a6d7d8a, 0x18f8471c, 0xb8e3e707, 0x82759592,
+        };
+        HW_U32(0x1f801824) = 0x80000000;
+        for (int i = 0; i < 2000; i++) (void)HW_U32(0x1f801824);
+        HW_U32(0x1f801824) = 0x60000000;
+        mdec_put(0x40000001);
+        for (int i = 0; i < 32; i++) mdec_put(0x08080808);
+        mdec_put(0x60000000);
+        for (int i = 0; i < 32; i++) mdec_put(i < 8 ? scale[i] : 0);
+        mdec_put(0x28000020);
+        for (int i = 0; i < 32; i++) mdec_put(0xfe000600); /* a block of DC -200h, then its end code */
+        int n = 0;
+        while (!(HW_U32(0x1f801824) & 0x08000000) && n < 100000) n++;
+        for (n = 0; n < 5000; n++) (void)HW_U32(0x1f801824);
+    }
+
+#define SPUCNT HW_U16(0x1f801daa)
+#define SPUSTAT HW_U16(0x1f801dae)
+    static void spu_mode(uint32_t mode) {
+        SPUCNT = (SPUCNT & ~0x30) | (mode << 4);
+        int n = 0;
+        while (((SPUSTAT & 0x30) != (mode << 4)) && n < 100000) n++;
+    }
+    static void spu_start(uint32_t mode) {
+        spu_mode(0);
+        HW_U16(0x1f801dac) = 4;
+        HW_U16(0x1f801da6) = 0x10000 >> 3;
+        spu_mode(mode);
+        for (int i = 0; i < 5000; i++) (void)SPUSTAT;
     }
 )
 
@@ -498,6 +645,129 @@ CESTER_TEST(stale_cache, icache_tests,
     cester_assert_uint_eq(1, r1);
     cester_assert_uint_eq(1, r2);
     cester_assert_uint_eq(2, r3);
+)
+
+/* =========================================================================
+ * A miss at word 2 or 3 of a line whose tag matches and whose words 0 and 1 are
+ * valid. The words before the entry keep their old code.
+ * ========================================================================= */
+CESTER_TEST(late_entry_keeps_earlier_words, icache_tests,
+    volatile uint32_t *unc = (volatile uint32_t *)TEST_BASE_UNC;
+    ramsyscall_printf("=== Late entry ===\n");
+    for (uint32_t word = 2; word < 4; word++) {
+        unc[0] = MIPS_JR_RA;
+        unc[1] = MIPS_NOP;
+        unc[2] = 0x24021111;
+        unc[3] = 0x24022222;
+        unc[4] = MIPS_NOP;
+        icache_flush_all_tags();
+        UNCACHED(late_entry_seq)(word, s_results);
+        ramsyscall_printf("entry %ld: valid %lx -> %lx, code %08lx %08lx %08lx %08lx\n", word, (uint32_t)TAG_VALID(s_results[0]),
+                          (uint32_t)TAG_VALID(s_results[1]), s_results[2], s_results[3], s_results[4], s_results[5]);
+        cester_assert_uint_eq(0x3, TAG_VALID(s_results[0]));
+        cester_assert_uint_eq(word == 2 ? 0xf : 0xb, TAG_VALID(s_results[1]));
+        cester_assert_uint_eq(MIPS_JR_RA, s_results[2]);
+        cester_assert_uint_eq(MIPS_NOP, s_results[3]);
+        cester_assert_uint_eq(word == 2 ? MIPS_JR_RA : 0x24021111, s_results[4]);
+        cester_assert_uint_eq(word == 2 ? 0x34000003 : MIPS_JR_RA, s_results[5]);
+    }
+)
+
+/* =========================================================================
+ * Aliases of one RAM word.
+ *
+ * KUSEG and KSEG0 addresses share the line: code cached through one runs
+ * stale through the other. A 2MB RAM mirror has another physical page in its
+ * tag, so running it misses, fetches the new code and evicts the line.
+ * ========================================================================= */
+CESTER_TEST(aliases, icache_tests,
+    volatile uint32_t *unc = (volatile uint32_t *)TEST_BASE_UNC;
+    static const uint32_t expect[4][2] = {{1, 1}, {1, 1}, {2, 2}, {2, 2}};
+    uint32_t kuseg = TEST_BASE & 0x1fffffff;
+    uint32_t mirror = TEST_BASE + 0x200000;
+    uint32_t pairs[4][2] = {{TEST_BASE, kuseg}, {kuseg, TEST_BASE}, {TEST_BASE, mirror}, {mirror, TEST_BASE}};
+
+    ramsyscall_printf("=== Aliases ===\n");
+    for (int i = 0; i < 4; i++) {
+        unc[0] = 0x24020001;  /* addiu $v0, $zero, 1 */
+        unc[1] = MIPS_JR_RA;
+        unc[2] = MIPS_NOP;
+        unc[3] = MIPS_NOP;
+        icache_flush_all_tags();
+        UNCACHED(alias_seq)(pairs[i][0], pairs[i][1], s_results);
+        ramsyscall_printf("fill %08lx: %ld, run %08lx: %ld (tag %08lx), back: %ld\n", pairs[i][0], s_results[0],
+                          pairs[i][1], s_results[1], s_results[2], s_results[3]);
+        cester_assert_uint_eq(1, s_results[0]);
+        cester_assert_uint_eq(expect[i][0], s_results[1]);
+        cester_assert_uint_eq(expect[i][1], s_results[3]);
+    }
+)
+
+/* =========================================================================
+ * Code in the BIOS ROM is cached when it runs from KSEG0. Only the words that
+ * ran, a jump and its delay slot, are filled. The same code in RAM fills the
+ * whole line (fill_pattern).
+ * ========================================================================= */
+CESTER_TEST(rom_is_cached, icache_tests,
+    uint32_t addr = 0;
+    ramsyscall_printf("=== ROM code ===\n");
+    for (uint32_t a = 0xbfc10000; a < 0xbfc18000; a += 16) {
+        if (HW_U32(a) == MIPS_JR_RA && HW_U32(a + 4) == MIPS_NOP) {
+            addr = a - 0x20000000;
+            break;
+        }
+    }
+    ramsyscall_printf("jr $ra at %08lx\n", addr);
+    cester_assert_uint_ne(0, addr);
+    if (addr) {
+        UNCACHED(rom_seq)(addr, s_results);
+        ramsyscall_printf("before %08lx after %08lx code %08lx %08lx %08lx %08lx rom %08lx %08lx %08lx %08lx\n", s_results[0],
+                          s_results[1], s_results[2], s_results[3], s_results[4], s_results[5], HW_U32(addr + 0x20000000),
+                          HW_U32(addr + 0x20000004), HW_U32(addr + 0x20000008), HW_U32(addr + 0x2000000c));
+        cester_assert_uint_eq(0, TAG_VALID(s_results[0]));
+        cester_assert_uint_eq(0x3, TAG_VALID(s_results[1]));
+        cester_assert_uint_eq(1, TAG_MATCH(s_results[1]));
+        for (int i = 0; i < 2; i++) cester_assert_uint_eq(HW_U32(addr + 0x20000000 + i * 4), s_results[2 + i]);
+        for (int i = 2; i < 4; i++) cester_assert_uint_eq(0xdead0000 | i, s_results[2 + i]);
+    }
+)
+
+/* =========================================================================
+ * Code in the ROM of a cartridge at 1F000000h is cached too when it runs from
+ * KSEG0, and like the BIOS ROM only the words that ran are filled. The second
+ * run takes a few cycles, where each run through KSEG1 reads the ROM again.
+ * Needs a cartridge in the expansion port; only reads from it.
+ * ========================================================================= */
+CESTER_MAYBE_TEST(expansion_rom_is_cached, icache_tests,
+    ramsyscall_printf("=== expansion ROM code ===\n");
+    for (unsigned rom = 0; rom < 2; rom++) {
+        uint32_t addr = 0;
+        for (uint32_t a = rom ? 0xbf000100 : 0xbfc10000; a < (rom ? 0xbf01fff0 : 0xbfc18000); a += 4) {
+            if (HW_U32(a) == MIPS_JR_RA && HW_U32(a + 4) == MIPS_NOP && (a & 12) == 0) {
+                addr = a - 0x20000000;
+                break;
+            }
+        }
+        ramsyscall_printf("jr $ra at %08lx\n", addr);
+        cester_assert_uint_ne(0, addr);
+        if (!addr) continue;
+        UNCACHED(rom_seq)(addr, s_results);
+        ramsyscall_printf("before %08lx after %08lx code %08lx %08lx %08lx %08lx rom %08lx %08lx %08lx %08lx\n", s_results[0],
+                          s_results[1], s_results[2], s_results[3], s_results[4], s_results[5], HW_U32(addr + 0x20000000),
+                          HW_U32(addr + 0x20000004), HW_U32(addr + 0x20000008), HW_U32(addr + 0x2000000c));
+        uint32_t times[4];
+        UNCACHED(rom_time_seq)(addr, &times[0]);
+        UNCACHED(rom_time_seq)(addr + 0x20000000, &times[2]);
+        ramsyscall_printf("cycles %08lx: %ld then %ld, %08lx: %ld then %ld\n", addr, times[0], times[1], addr + 0x20000000, times[2], times[3]);
+        cester_assert_uint_eq(0, TAG_VALID(s_results[0]));
+        cester_assert_uint_eq(0x3, TAG_VALID(s_results[1]));
+        cester_assert_uint_eq(1, TAG_MATCH(s_results[1]));
+        for (int i = 0; i < 2; i++) cester_assert_uint_eq(HW_U32(addr + 0x20000000 + i * 4), s_results[2 + i]);
+        for (int i = 2; i < 4; i++) cester_assert_uint_eq(0xdead0000 | i, s_results[2 + i]);
+        cester_assert_uint_ge(times[0], times[1] + 30);
+        cester_assert_uint_ge(times[2], times[1] + 30);
+        cester_assert_uint_ge(times[3], times[1] + 30);
+    }
 )
 
 /* =========================================================================
@@ -773,6 +1043,96 @@ CESTER_MAYBE_TEST(gpu_dma_keeps_stale_cache, icache_tests,
     cester_assert_uint_eq(0x24020001, s_results[2]);
     cester_assert_uint_eq(2, s_results[5]);
     cester_assert_uint_eq(1, r3);
+)
+
+/* =========================================================================
+ * The channels that read from a device leave the i-cache alone as well: MDEC
+ * output (DMA1), CD-ROM (DMA3) and SPU (DMA4).
+ *
+ * DMA1 writes the black output of the MDEC, which is a nop as an opcode, and
+ * DMA4 writes addiu $v0, $zero, 1 out of SPU RAM. After a flush, both make the
+ * routine return 1. DMA3 runs without a disc command, so it writes whatever
+ * the sector buffer holds. That may not be code, so there is no call after the
+ * flush: RAM and the cached word are compared instead.
+ *
+ * The DMA3 and DMA4 cases are skipped in emulator runs: PCSX-Redux flushes
+ * the lines on those.
+ * ========================================================================= */
+CESTER_TEST(mdec_dma_keeps_stale_cache, icache_tests,
+    mdec_black();
+    dev_routine();
+    UNCACHED(dev_seq)(1, 0x00010004, 0x01000200, s_results);
+    HW_U32(0x1f801824) = 0x80000000;
+    int flushed = s_results[2] == 0 ? dev_after_flush() : 0;
+    dev_print("MDEC DMA");
+    ramsyscall_printf("After flush:       %d (expect 1)\n", flushed);
+    cester_assert_uint_eq(2, s_results[0]);
+    cester_assert_uint_eq(1, TAG_MATCH(s_results[1]));
+    cester_assert_uint_eq(1, s_results[3]);
+    cester_assert_uint_eq(0, s_results[2]);
+    cester_assert_uint_eq(s_results[1], s_results[4]);
+    cester_assert_uint_eq(0x24020002, s_results[6]);
+    cester_assert_uint_eq(2, s_results[5]);
+    cester_assert_int_eq(1, flushed);
+)
+
+CESTER_MAYBE_TEST(cdrom_dma_keeps_stale_cache, icache_tests,
+    dev_routine();
+    HW_U8(0x1f801800) = 0;
+    HW_U8(0x1f801803) = 0x80; /* BFRD */
+    UNCACHED(dev_seq)(3, 0x00010004, 0x11000000, s_results);
+    HW_U8(0x1f801800) = 0;
+    HW_U8(0x1f801803) = 0;
+    icache_flush_all_tags();
+    dev_print("CD-ROM DMA");
+    cester_assert_uint_eq(2, s_results[0]);
+    cester_assert_uint_eq(1, TAG_MATCH(s_results[1]));
+    cester_assert_uint_eq(1, s_results[3]);
+    cester_assert_uint_ne(0x24020002, s_results[2]);
+    cester_assert_uint_eq(s_results[1], s_results[4]);
+    cester_assert_uint_eq(0x24020002, s_results[6]);
+    cester_assert_uint_eq(2, s_results[5]);
+)
+
+CESTER_MAYBE_TEST(spu_dma_keeps_stale_cache, icache_tests,
+    static uint32_t s_words[32];
+    for (int i = 0; i < 32; i++) s_words[i] = 0x24020001; /* addiu $v0, $zero, 1 */
+    uint16_t cnt = SPUCNT;
+    uint16_t addr = HW_U16(0x1f801da6);
+    uint16_t tctrl = HW_U16(0x1f801dac);
+    SPUCNT = 0xc000;
+    spu_start(2);
+    uint32_t dpcr = DPCR;
+    DPCR = dpcr | 0x00080000;
+    DMA_REG(4, 0) = (uint32_t)s_words & 0x1fffffff;
+    DMA_REG(4, 4) = 0x00080004;
+    DMA_REG(4, 8) = 0x01000201;
+    int n = 0;
+    while ((DMA_REG(4, 8) & 0x01000000) && n < 100000) n++;
+    while ((SPUSTAT & 0x0400) && n < 200000) n++;
+    for (n = 0; n < 5000; n++) (void)SPUSTAT;
+    DPCR = dpcr;
+    uint32_t dev4 = HW_U32(0x1f801014);
+    HW_U32(0x1f801014) = 0x220931e1; /* reads of SPU RAM need slower strobes */
+    spu_start(3);
+    dev_routine();
+    UNCACHED(dev_seq)(4, 0x00010004, 0x01000200, s_results);
+    spu_mode(0);
+    HW_U32(0x1f801014) = dev4;
+    HW_U16(0x1f801dac) = tctrl;
+    HW_U16(0x1f801da6) = addr;
+    SPUCNT = cnt;
+    int flushed = s_results[2] == 0x24020001 ? dev_after_flush() : 0;
+    dev_print("SPU DMA");
+    ramsyscall_printf("After flush:       %d (expect 1)\n", flushed);
+    cester_assert_uint_eq(2, s_results[0]);
+    cester_assert_uint_eq(1, TAG_MATCH(s_results[1]));
+    cester_assert_uint_eq(1, s_results[3]);
+    cester_assert_uint_eq(0x24020001, s_results[2]);
+    cester_assert_uint_eq(s_results[1], s_results[4]);
+    cester_assert_uint_eq(0x24020002, s_results[6]);
+    cester_assert_uint_eq(2, s_results[5]);
+    cester_assert_int_eq(1, flushed);
 )
 
 /* =========================================================================
