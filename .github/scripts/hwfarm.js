@@ -184,6 +184,7 @@ const TESTS = [
     'spu-transfer;spu/transfer/spu-transfer',
     'spu-pitch-write;spu/pitch-write/spu-pitch-write',
     'spu-voice-turns;spu/voice-turns/spu-voice-turns',
+    'spu-mid-block;spu/mid-block/spu-mid-block',
     'spu-reverb-turns;spu/reverb-turns/spu-reverb-turns',
     'spu-revirq;spu/revirq/spu-revirq',
     'spu-volsweep;spu/volsweep/spu-volsweep',

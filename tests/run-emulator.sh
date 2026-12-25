@@ -202,6 +202,7 @@ TESTS=(
     "spu-sweep-steps;spu/sweep-steps/spu-sweep-steps;interpreter dynarec;$CESTER;"
     "spu-pitch-write;spu/pitch-write/spu-pitch-write;interpreter dynarec;$CESTER;"
     "spu-voice-turns;spu/voice-turns/spu-voice-turns;interpreter dynarec;$CESTER;"
+    "spu-mid-block;spu/mid-block/spu-mid-block;interpreter dynarec;$CESTER;"
     "spu-reverb-turns;spu/reverb-turns/spu-reverb-turns;interpreter dynarec;$CESTER;"
     "spu-volsweep;spu/volsweep/spu-volsweep;interpreter;^SPUVOLSWEEP: PASS \(0 failures\);"
     "spu-irqrefire;spu/irqrefire/spu-irqrefire;interpreter;^SPUIRQREFIRE: PASS \(0 failures\);"
