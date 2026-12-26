@@ -271,24 +271,23 @@ const void *psxbsearch(const char *key, const char *base, int nmemb, size_t size
     return compar(p, key) == 0 ? p : NULL;
 }
 
-// Retail strstr does not back up the haystack after a partial match, so it
-// cannot find "aab" in "aaab", and an empty needle yields NULL. Kept as
-// measured.
+// Retail strstr goes through the haystack once. The character that breaks a
+// partial match is not compared with the needle's first one, so it cannot find
+// "aab" in "aaab" nor "ab" in "aab". It notes where a match starts only when
+// there is more of the needle to come: a needle of one character gives the
+// haystack itself. An empty needle yields NULL. Kept as measured. Dexter's
+// Laboratory - Mandark's Lab (USA) reads its levels with it.
 char *psxstrstr(const char *haystack, const char *needle) {
     if (!haystack || !needle || !*needle) return NULL;
-    const char *h = haystack;
-    while (*h) {
-        const char *a = h, *b = needle;
-        while (*b && *a == *b) {
-            a++;
-            b++;
+    const char *start = haystack, *n = needle;
+    for (const char *h = haystack; *h; h++) {
+        if (*h != *n) {
+            n = needle;
+            continue;
         }
-        if (!*b) return (char *)h;
-        if (a == h) {
-            h++;
-        } else {
-            h = a;
-        }
+        if (!n[1]) return (char *)start;
+        if (n == needle) start = h;
+        n++;
     }
     return NULL;
 }
