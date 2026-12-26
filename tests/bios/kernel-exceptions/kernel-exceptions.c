@@ -61,6 +61,7 @@ void trapThread(void);
 void otherThread(void);
 void hookEntry(void);
 int keepStackPointer(void);
+int keepGlobalPointer(void);
 void storeArguments(int, int, int, int);
 extern uint32_t trapBreakAt[];
 extern uint32_t trapOverflowAt[];
@@ -71,6 +72,7 @@ extern uint32_t trapStoreAt[];
 extern uint32_t trapAfter[34];
 extern uint32_t hookRegisters[32];
 extern uint32_t elementStackPointer;
+extern uint32_t elementGlobalPointer;
 volatile uint32_t g_go;
 volatile uint32_t g_otherThread;
 volatile uint32_t g_mainThread;
@@ -433,6 +435,20 @@ CESTER_TEST(elements_may_store_their_arguments, test_instance,
     leaveCriticalSection();
     cester_assert_int_eq(19915, number);
     cester_assert_uint_eq(elementStackPointer - 4, structure[1]);
+)
+
+// gp is the kernel's own in the functions of an element, not the program's. City
+// of Lost Children (Spain) has an event function that uses it without setting it.
+CESTER_TEST(elements_get_the_gp_of_the_kernel, test_instance,
+    static struct Chained element;
+    element.verifier = keepGlobalPointer;
+    element.handler = 0;
+    elementGlobalPointer = 0x12345678;
+    C0(0x02, 0, &element);
+    enterCriticalSection();
+    C0(0x03, 0, &element);
+    leaveCriticalSection();
+    cester_assert_uint_eq(0xf450, elementGlobalPointer);
 )
 
 // The hook gets the registers of its buffer, 1 in v0, and interrupts off.

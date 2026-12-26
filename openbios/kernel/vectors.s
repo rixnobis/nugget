@@ -157,8 +157,12 @@ exceptionHandlerPatchSlot4:
     lw    $sp, %lo(g_exceptionStackPtr)($sp)
     lw    $s3, 0($s3)
 
-    lui   $gp, 0 /* None of the code actually uses $gp, */
-    addiu $gp, 0 /* and I am not in the mood to set an area for it. */
+    /* None of the code actually uses $gp, but the retail kernel has 0xf450
+       here, and functions of games called from here may use it. With 0, City
+       of Lost Children (Spain) clears 0x3c0, the entry of _bu_init in the A0
+       table. */
+    lui   $gp, 1
+    addiu $gp, 0xf450 - 0x10000
 
     /* Even $fp is not used, but whatever. */
     move  $fp, $sp
