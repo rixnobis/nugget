@@ -302,6 +302,15 @@ storeArguments:
     jr    $ra
     sw    $a3, 12($sp)
 
+/* A verifier that keeps the gp it was called with. */
+    .global keepGlobalPointer
+    .type keepGlobalPointer, @function
+keepGlobalPointer:
+    la    $t0, elementGlobalPointer
+    sw    $gp, 0($t0)
+    jr    $ra
+    li    $v0, 0
+
     .section .bss.traps, "aw", @nobits
     .align 3
 s_hookStack:       .space 1024
@@ -312,3 +321,5 @@ trapAfter:         .space 136
 hookRegisters:     .space 128
     .global elementStackPointer
 elementStackPointer: .space 4
+    .global elementGlobalPointer
+elementGlobalPointer: .space 4
